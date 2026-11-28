@@ -20,6 +20,8 @@ export const MAX_DISPLAY_RUNNING = 2
 export const DISPLAY_DELAY_MS = 150
 const encoder = new TextEncoder()
 
+type PartialDisplay = { text: string; bytes: number; observed: number; expected: number }
+
 export type DisplayEntry = {
   key: string
   surface: RenderSurface
@@ -37,6 +39,8 @@ export type DisplayEntry = {
   requested?: boolean
   visible: boolean
   translated?: string
+  partial?: PartialDisplay
+  showPartial?: boolean
   controller: AbortController
 }
 type Scheduled = { timer?: Timer }
@@ -131,6 +135,14 @@ function makeRoom(state: DisplayState, additional: number, count: number, keep?:
     }
   }
   return state.bytes + additional <= MAX_DISPLAY_BYTES && state.entries.size + count <= MAX_DISPLAY_ENTRIES
+}
+
+function reserveDisplayText(state: DisplayState, entry: DisplayEntry, text: string): number | undefined {
+  const bytes = encoder.encode(text).byteLength
+  if (bytes > MAX_DISPLAY_SOURCE_BYTES || !makeRoom(state, bytes, 0, entry)) return undefined
+  entry.bytes += bytes
+  state.bytes += bytes
+  return bytes
 }
 
 export function displayEntry(state: DisplayState, surface: RenderSurface, requestId: string, source: string, summary: boolean, target: Language, kind: DisplayEntry["kind"] = "assistant", autoStart = true): DisplayEntry | undefined {
@@ -251,11 +263,18 @@ export async function translateDisplay($: EngineInterface, options: PluginOption
     const protectedText = question ? undefined : protectText(entry.source)
     const result = question
       ? await translateProtectedFields($, options, configuration, questionFieldsPrompt(target, source), question.fields.map(field => ({ protectedText: field.protectedText, field: field.field })), 8192, controller.signal, { source, target })
-      : protectedText ? await translateProtectedText($, options, configuration, translationPrompt(target, source, "response", protectedTextFormat(protectedText)), protectedText, 8192, controller.signal, { source, target }) : undefined
+      : protectedText ? await translateProtectedText($, options, configuration, translationPrompt(target, source, "response", protectedTextFormat(protectedText)), protectedText, 8192, controller.signal, { source, target }, { includePartial: true }) : undefined
     if (state.entries.get(entry.key) !== entry || entry.controller !== controller || controller.signal.aborted) return
     if (!result) { entry.phase = "error"; return }
     if ("drop" in result) {
       entry.translationFailure = result.failure
+      if (result.partialText !== undefined && result.failure?.kind === "segments") {
+        const bytes = reserveDisplayText(state, entry, result.partialText)
+        if (bytes !== undefined) {
+          const { observed, expected } = result.failure.validation
+          entry.partial = { text: result.partialText, bytes, observed, expected }
+        }
+      }
       entry.phase = "error"
       return
     }
@@ -265,11 +284,8 @@ export async function translateDisplay($: EngineInterface, options: PluginOption
       entry.phase = "error"
       return
     }
-    const extra = encoder.encode(translated).byteLength
-    if (extra > MAX_DISPLAY_SOURCE_BYTES || !makeRoom(state, extra, 0, entry)) { entry.translationFailure = { kind: "capacity" }; entry.phase = "error"; return }
+    if (reserveDisplayText(state, entry, translated) === undefined) { entry.translationFailure = { kind: "capacity" }; entry.phase = "error"; return }
     entry.translated = translated
-    entry.bytes += extra
-    state.bytes += extra
     entry.phase = "ready"
   } catch {
     if (state.entries.get(entry.key) === entry && entry.controller === controller && !controller.signal.aborted) entry.phase = "error"
@@ -302,6 +318,12 @@ export function retryDisplay($: EngineInterface, options: PluginOptions, configu
   requestDisplay($, options, configuration, state, entry, source, target)
 }
 
+export function togglePartialDisplay($: EngineInterface, state: DisplayState, entry: DisplayEntry) {
+  if (state.entries.get(entry.key) !== entry || !entry.visible || entry.phase !== "error" || !entry.partial) return
+  entry.showPartial = !entry.showPartial
+  $.ui.invalidate("ui.render")
+}
+
 export function requestDisplay($: EngineInterface, options: PluginOptions, configuration: ConfigurationState, state: DisplayState, entry: DisplayEntry, source: Language, target: Language, automaticFinal = false) {
   if (state.entries.get(entry.key) !== entry || !entry.visible || (entry.phase !== "idle" && entry.phase !== "error") || (entry.kind === "assistant" && state.activeSteps)) return
   if (state.feedback && state.feedback.current === entry.feedbackHandle && entry.feedbackHandle?.phase === "error") clearFeedback($, state.feedback)
@@ -314,6 +336,12 @@ export function requestDisplay($: EngineInterface, options: PluginOptions, confi
     entry.diagnostic = createTranslationDiagnostic(options, entry.kind === "question" ? "question" : "output", entry.translationFailure)
     $.ui.invalidate("ui.render")
     return
+  }
+  if (entry.partial) {
+    entry.bytes -= entry.partial.bytes
+    state.bytes -= entry.partial.bytes
+    entry.partial = undefined
+    entry.showPartial = undefined
   }
   entry.controller = new AbortController()
   entry.automaticFinal = automaticFinal
@@ -333,23 +361,40 @@ export function cancelFinalDisplay(state: DisplayState) {
   }
 }
 
-export function manualDisplayTarget(state: DisplayState, surface: RenderSurface): DisplayEntry | undefined {
-  const choices = manualDisplayChoices(state, surface)
+export function manualDisplayTarget(state: DisplayState, surface: RenderSurface, partialOnly = false): DisplayEntry | undefined {
+  const choices = manualDisplayChoices(state, surface, partialOnly)
   return choices.find(entry => entry.kind === "question") ?? choices.find(entry => entry === state.manualAssistants.get(surface)) ?? choices.at(-1)
 }
 
-export function manualDisplayChoices(state: DisplayState, surface: RenderSurface): DisplayEntry[] {
-  return Array.from(state.entries.values()).filter(entry => entry.surface === surface && entry.visible && (entry.phase === "idle" || entry.phase === "error") && (!state.activeSteps || entry.kind === "question"))
+export function manualDisplayChoices(state: DisplayState, surface: RenderSurface, partialOnly = false): DisplayEntry[] {
+  return Array.from(state.entries.values()).filter(entry => entry.surface === surface && entry.visible && (entry.phase === "idle" || entry.phase === "error") && (!state.activeSteps || entry.kind === "question") && (!partialOnly || entry.partial !== undefined))
 }
 
-export function selectManualDisplay($: EngineInterface, state: DisplayState, surface: RenderSurface, direction: number) {
-  const choices = manualDisplayChoices(state, surface).filter(entry => entry.kind === "assistant")
+export function selectManualDisplay($: EngineInterface, state: DisplayState, surface: RenderSurface, direction: number, partialOnly = false) {
+  const choices = manualDisplayChoices(state, surface, partialOnly).filter(entry => entry.kind === "assistant")
   if (!choices.length) return
-  const current = manualDisplayTarget(state, surface)
+  const current = manualDisplayTarget(state, surface, partialOnly)
   const index = Math.max(0, choices.findIndex(entry => entry === current))
   const selected = choices[(index + direction + choices.length) % choices.length]
   if (selected) state.manualAssistants.set(surface, selected)
   $.ui.invalidate("ui.render")
+}
+
+export function partialDisplayLabel(target: Language, showing: boolean | undefined): string {
+  return showing ? {
+    cn: "查看原文", en: "View original", jp: "原文を表示", fr: "Voir le texte original",
+  }[target] : {
+    cn: "查看部分译文", en: "View partial translation", jp: "部分翻訳を表示", fr: "Voir la traduction partielle",
+  }[target]
+}
+
+export function partialDisplayStatus(target: Language, { observed, expected }: PartialDisplay): string {
+  return {
+    cn: `部分译文 · ${observed}/${expected} 段 · 未通过的片段保留原文`,
+    en: `Partial translation · ${observed}/${expected} segments · The untranslated segment shows the original`,
+    jp: `部分翻訳 · ${observed}/${expected} 件 · 未翻訳の箇所は原文で表示`,
+    fr: `Traduction partielle · ${observed}/${expected} segments · Le segment non traduit affiche le texte original`,
+  }[target]
 }
 
 export function displayQueueFailure(target: Language): string {

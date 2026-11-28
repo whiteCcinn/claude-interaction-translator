@@ -54,7 +54,7 @@ async function readToken($: EngineInterface, options: PluginOptions, signal: Abo
   }
 }
 
-export type TranslationResult = { text: string } | { drop: string; hint?: string; failure?: TranslationFailure }
+export type TranslationResult = { text: string } | { drop: string; hint?: string; failure?: TranslationFailure; partialText?: string }
 
 export function translationFailure(failure: TranslationFailure): Exclude<TranslationResult, { text: string }> {
   return { drop: `[${translationFailureCode(failure)}] ${translationFailureHint(failure, "en")} This prompt was not sent.`, hint: translationFailureHint(failure, "cn"), failure }

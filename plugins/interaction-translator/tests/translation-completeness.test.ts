@@ -121,6 +121,15 @@ test("the length guard still rejects loss of the subject before a protected name
   expect(assembleProtectedBatch(plan, parsed.values)).toBe(undefined)
 })
 
+test("counts and timestamps in structured replies remain verbatim outside the request", () => {
+  const source = "| Time | Count |\r\n| --- | --- |\r\n| 14:11:00 | 1,200.5 |\r\n| 14:13:00 | −7.25% |\r\n- **324 `worker` tasks failed.**\r\n- At 15:30 UTC, keep `limit`."
+  const plan = planFor(source)
+  expect(plan.segments.map(row => row.text)).toEqual(["Time", "Count", "tasks failed.", "At 15:30 UTC, keep"])
+  const translations = ["时间", "数量", "项任务失败。", "在 15:30 UTC 保留"]
+  const parsed = parseSegmentResponse(JSON.stringify(translations.map((text, id) => ({ id, text }))), plan)
+  expect(assembleProtectedBatch(plan, parsed.values)).toEqual([source.replace("Time", "时间").replace("Count", "数量").replace("tasks failed.", "项任务失败。").replace("At 15:30 UTC, keep", "在 15:30 UTC 保留")])
+})
+
 test("CJK inline article handling preserves headings, emphasis, table cells and meaningful words", () => {
   const source = "- **The `trace` type stays available.**\n> 1. The `reader` remains optional.\n| The `field` exists. | No `clock` needed. |\n**The** `literal`\nThe summary stays available."
   const fields = [{ protectedText: protectText(source), field: "prose" }]
@@ -271,6 +280,49 @@ test("an isolated article cannot turn a 163-span reply into a short translation 
   await ui.unmount()
 })
 
+test("93 of 94 validated spans are viewable without replacing the default original", { options: { backend: "codex-cli", output_trigger: "auto", output_language: "cn", claude_language: "en" } }, async ($, on) => {
+  const clock = mock.clock(on)
+  on("config.list", () => ({ value: [] }))
+  on("ui.render", { component: "AssistantMessage" }, ($, e) => $.ui.resolve(e).Markdown({ text: e.props.text }))
+  on("ui.render", { component: "AbovePrompt" }, ($, e) => $.ui.resolve(e).Box({ children: [] }))
+  const lines = Array.from({ length: 93 }, (_, index) => `- Inspect \`entry_${index}\`.`)
+  const fragment = "Confirm that the worker validates the response and records each missing identifier before returning"
+  const finalLine = `- ${fragment} \`sample_status\`.`
+  const source = [...lines, finalLine].join("\n")
+  const partial = [...lines.map(line => line.replace("Inspect", "检查")), finalLine].join("\n")
+  const calls: number[] = []
+  let fixed = false
+  on("process.run", (_, e) => {
+    const input = e.init?.stdin ?? ""
+    const rows = input === fragment ? undefined : JSON.parse(input) as { id: number }[]
+    calls.push(rows?.length ?? 1)
+    const translate = (id: number) => id !== 93 ? "检查" : fixed ? "校验响应并记录每个缺失的编号后，返回" : "X"
+    const stdout = rows ? JSON.stringify(rows.map(({ id }) => ({ id, text: translate(id) }))) : translate(93)
+    return { value: { exitCode: 0, stdout, stderr: "", isStdoutTruncated: false, isStderrTruncated: false } }
+  })
+  const row = await mountFreshDisplay($, { plugin: "interaction-translator", surface: "terminal", component: "AssistantMessage", props: { text: source, isFirstOfReply: true } })
+  const band = await $.ui.mount({ plugin: "interaction-translator", surface: "terminal", component: "AbovePrompt", props: { hasSurvey: false, isCollapsed: false, isWorking: false, maxRows: 6, bodyColumns: 100, scroll: { offset: 0, bodyRows: 6 }, view: {} } })
+  await clock.advance(300)
+  expect(calls).toEqual([94, 1, 1])
+  expect(await row.find({ type: "Markdown", text: source })).toBeDefined()
+  expect(await row.find({ type: "Markdown", text: partial })).toBe(undefined)
+  await row.press({ key: "toggle-partial-output" })
+  expect(await row.find({ type: "Markdown", text: partial })).toBeDefined()
+  expect(await row.find({ type: "Text", text: /部分译文.*93\/94/ })).toBeDefined()
+  await band.press({ key: "toggle-selected-partial" })
+  expect(await row.find({ type: "Markdown", text: source })).toBeDefined()
+  expect(calls).toEqual([94, 1, 1])
+
+  fixed = true
+  await row.press({ key: "retry-output-translation" })
+  expect(await row.find({ type: "Button", key: "toggle-partial-output" })).toBe(undefined)
+  await clock.advance(300)
+  expect(calls).toEqual([94, 1, 1, 94])
+  expect(await row.find({ type: "Markdown", text: partial.replace(fragment, "校验响应并记录每个缺失的编号后，返回") })).toBeDefined()
+  await band.unmount()
+  await row.unmount()
+})
+
 test("numbered bold headings, nested lists, escaped pipes and tabs stay local", () => {
   const source = "**1. Configure accounts.**\n    - Read `config`.\n| A \\| B | C |\n\tNext."
   const plan = planFor(source)
@@ -308,6 +360,7 @@ for (const backend of ["api", "codex-cli"]) {
     expect(calls).toBe(2)
     expect(await row.find({ type: "Markdown", text: outline })).toBeDefined()
     expect(await row.find({ type: "Text", text: /TR_SEGMENT_INVALID/ })).toBeDefined()
+    expect(await row.find({ type: "Button", key: "toggle-partial-output" })).toBe(undefined)
     await row.redraw({ text: outline, isFirstOfReply: true })
     await clock.advance(300)
     expect(calls).toBe(2)

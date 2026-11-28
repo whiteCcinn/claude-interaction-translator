@@ -38,7 +38,7 @@ const REPAIR_GUIDANCE: Record<Exclude<SegmentRejection, "responseShape" | "unkno
   ellipsis: "remove added ellipses and preserve any ellipses already in the source. Where an inline code position is given, rephrase the fragment to read naturally with the value restored on that side. If the usual word order puts the value inside the phrase, recast the phrase to keep the value on its original side",
 }
 
-export async function translateProtectedFields($: EngineInterface, options: PluginOptions, configuration: ConfigurationState, prompt: string, fields: readonly ProtectedField[], maxTokens: number, signal: AbortSignal, direction?: TranslationDirection): Promise<{ texts: string[] } | Exclude<TranslationResult, { text: string }>> {
+export async function translateProtectedFields($: EngineInterface, options: PluginOptions, configuration: ConfigurationState, prompt: string, fields: readonly ProtectedField[], maxTokens: number, signal: AbortSignal, direction?: TranslationDirection, { includePartial = false } = {}): Promise<{ texts: string[] } | Exclude<TranslationResult, { text: string }>> {
   if (signal.aborted) return { drop: "Translation cancelled; this text was not forwarded." }
   const plan = prepareProtectedBatch(fields, direction)
   if (!plan) return translationFailure({ kind: "capacity" })
@@ -131,16 +131,20 @@ export async function translateProtectedFields($: EngineInterface, options: Plug
     }
     for (const id of ids) values.delete(id)
   }
-  return translationFailure({ kind: "segments", validation: { ...last, expected: plan.segments.length, observed: values.size, missing: ids.length } })
+  const failure = translationFailure({ kind: "segments", validation: { ...last, expected: plan.segments.length, observed: values.size, missing: ids.length } })
+  if (includePartial && fields.length === 1 && ids.length === 1 && values.size) {
+    return { ...failure, partialText: assembleProtectedBatch(plan, values, true)?.[0] }
+  }
+  return failure
 }
 
 export function protectedTextFormat(protectedText: ReturnType<typeof protectText>): "text" | "segments" {
   return protectedText.values.length || hasTranslationStructure(protectedText.text) ? "segments" : "text"
 }
 
-export async function translateProtectedText($: EngineInterface, options: PluginOptions, configuration: ConfigurationState, prompt: string, protectedText: ReturnType<typeof protectText>, maxTokens: number, signal: AbortSignal, direction?: TranslationDirection): Promise<TranslationResult> {
+export async function translateProtectedText($: EngineInterface, options: PluginOptions, configuration: ConfigurationState, prompt: string, protectedText: ReturnType<typeof protectText>, maxTokens: number, signal: AbortSignal, direction?: TranslationDirection, { includePartial = false } = {}): Promise<TranslationResult> {
   if (protectedTextFormat(protectedText) === "text") return requestTranslation($, options, configuration, prompt, protectedText.text, maxTokens, signal)
-  const result = await translateProtectedFields($, options, configuration, prompt, [{ protectedText, field: "prose" }], maxTokens, signal, direction)
+  const result = await translateProtectedFields($, options, configuration, prompt, [{ protectedText, field: "prose" }], maxTokens, signal, direction, { includePartial })
   if (!("texts" in result)) return result
   return result.texts[0] === undefined ? translationFailure({ kind: "unknown" }) : { text: result.texts[0] }
 }

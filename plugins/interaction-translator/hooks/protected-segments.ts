@@ -18,7 +18,7 @@ export type SegmentValidation = {
   rejected?: Partial<Record<SegmentRejection, number>>
 }
 export const MAX_TEXT_SEGMENTS = 512
-const meaningful = /[\p{L}\p{N}]/u
+const letters = /\p{L}/u
 const ellipsisPattern = /(?:[…⋯]|[.．。](?:[ \u00a0\u202f]*[.．。]){2})(?:[ \u00a0\u202f]*[.…⋯．。])*/g
 const inlineCode = /^`[^`\r\n]+`$/
 const strandedArticle = /^([ \t]*(?:[.!?][ \t]+)?)the[ \t]+$/i
@@ -84,7 +84,7 @@ export function prepareProtectedBatch(fields: readonly ProtectedField[], directi
     }
     gaps.push(p.text.slice(cursor))
     if (keeps.length !== p.values.length) return undefined
-    const translate = gaps.some(gap => meaningful.test(gap))
+    const translate = gaps.some(gap => letters.test(gap))
     const pieces: Piece[] = []
     for (const [gap, raw] of gaps.entries()) {
       const kept = keeps[gap]
@@ -110,9 +110,9 @@ export function prepareProtectedBatch(fields: readonly ProtectedField[], directi
           const rest = span.slice(leading.length)
           const trailing = /\s*$/u.exec(rest)?.[0] ?? ""
           const text = rest.slice(0, rest.length - trailing.length)
-          // Punctuation, symbols and table-rule cells have no prose. They
-          // cannot disappear just because the model skipped a punctuation ID.
-          if (!meaningful.test(text)) { pieces.push(span); return true }
+          // Numeric cells, standalone counts, punctuation and table rules
+          // are already usable as written and never need model records.
+          if (!letters.test(text)) { pieces.push(span); return true }
           if (plan.segments.length >= MAX_TEXT_SEGMENTS) return false
           const id = plan.segments.length
           plan.segments.push({
@@ -211,11 +211,13 @@ export function unresolvedSegments(plan: ProtectedBatch, values: ReadonlyMap<num
   return plan.segments.filter(segment => segmentTextIssue(segment, values.get(segment.id)?.trim() ?? "")).map(segment => segment.id)
 }
 
-export function assembleProtectedBatch(plan: ProtectedBatch, values: ReadonlyMap<number, string>): string[] | undefined {
-  if (unresolvedSegments(plan, values).length) return undefined
+export function assembleProtectedBatch(plan: ProtectedBatch, values: ReadonlyMap<number, string>, useOriginalForMissing = false): string[] | undefined {
+  const unresolved = unresolvedSegments(plan, values)
+  if (unresolved.length && !useOriginalForMissing) return undefined
+  const missing = unresolved.length ? new Set(unresolved) : undefined
   return plan.fields.map(field => field.pieces.map(piece => {
     if (typeof piece === "string") return piece
-    const text = values.get(piece.id) ?? ""
+    const text = (missing?.has(piece.id) ? plan.segments[piece.id]?.text : values.get(piece.id)) ?? ""
     return piece.leading + text + piece.trailing
   }).join(""))
 }
