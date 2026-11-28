@@ -10,7 +10,7 @@ import type { TranslationDiagnostic } from "./translation-diagnostics"
 import type { ConfigurationState } from "./configuration-runtime"
 import { clearFeedback, finishFeedback, startFeedback } from "./translation-feedback"
 import type { Feedback, FeedbackState } from "./translation-feedback"
-import { assembleQuestionFields, prepareQuestionTranslation, questionFieldsPrompt } from "./question-translation"
+import { assembleQuestionFields, prepareQuestionTranslation, questionDiagnosticSource, questionFieldsPrompt } from "./question-translation"
 
 export const MAX_DISPLAY_ENTRIES = 128
 export const MAX_DISPLAY_BYTES = 4 * 1024 * 1024
@@ -89,6 +89,10 @@ export function displayOnly(options: PluginOptions): boolean { return options.ou
 export function manualDisplay(options: PluginOptions): boolean { return displayOnly(options) && options.output_trigger !== "auto" }
 export function finalDisplay(options: PluginOptions): boolean { return displayOnly(options) && options.output_trigger === "final" }
 export function displaySourceAllowed(text: string): boolean { return encoder.encode(text).byteLength <= MAX_DISPLAY_SOURCE_BYTES }
+
+export function displayDiagnosticSource(entry: DisplayEntry): string | undefined {
+  return entry.kind === "question" ? questionDiagnosticSource(entry.source) : entry.source
+}
 
 export function displayCodeOnly(text: string): boolean {
   const protectedText = protectText(text)
@@ -300,7 +304,9 @@ export async function translateDisplay($: EngineInterface, options: PluginOption
       }
     }
     try {
-      if (state.feedback) await finishFeedback($, state.feedback, feedback, entry.phase === "ready", entry.phase === "error" ? displayFailure(target, entry.translationFailure) : undefined, entry.diagnostic)
+      if (state.feedback) await finishFeedback($, state.feedback, feedback, entry.phase === "ready",
+        entry.phase === "error" ? displayFailure(target, entry.translationFailure) : undefined,
+        entry.diagnostic, feedback && entry.diagnostic ? displayDiagnosticSource(entry) : undefined)
     } catch {
       // A progress-card failure must not change a completed UI translation.
     }

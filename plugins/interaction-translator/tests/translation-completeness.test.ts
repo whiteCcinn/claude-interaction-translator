@@ -285,6 +285,9 @@ test("93 of 94 validated spans are viewable without replacing the default origin
   on("config.list", () => ({ value: [] }))
   on("ui.render", { component: "AssistantMessage" }, ($, e) => $.ui.resolve(e).Markdown({ text: e.props.text }))
   on("ui.render", { component: "AbovePrompt" }, ($, e) => $.ui.resolve(e).Box({ children: [] }))
+  let report = ""
+  on("ui.copy", (_, e) => { report = e.text; return { value: { isCopied: true } } })
+  on("ui.toast", () => ({ value: undefined }))
   const lines = Array.from({ length: 93 }, (_, index) => `- Inspect \`entry_${index}\`.`)
   const fragment = "Confirm that the worker validates the response and records each missing identifier before returning"
   const finalLine = `- ${fragment} \`sample_status\`.`
@@ -309,6 +312,8 @@ test("93 of 94 validated spans are viewable without replacing the default origin
   await row.press({ key: "toggle-partial-output" })
   expect(await row.find({ type: "Markdown", text: partial })).toBeDefined()
   expect(await row.find({ type: "Text", text: /部分译文.*93\/94/ })).toBeDefined()
+  await row.press({ key: "copy-output-error" })
+  expect(JSON.parse(report).sourceText).toBe(source)
   await band.press({ key: "toggle-selected-partial" })
   expect(await row.find({ type: "Markdown", text: source })).toBeDefined()
   expect(calls).toEqual([94, 1, 1])

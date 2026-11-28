@@ -84,11 +84,13 @@ export async function diagnosticTime($: EngineInterface): Promise<number | undef
   } catch { return undefined }
 }
 
-export async function copyTranslationDiagnostic($: EngineInterface, surface: RenderSurface, report: TranslationDiagnostic): Promise<void> {
+export async function copyTranslationDiagnostic($: EngineInterface, surface: RenderSurface, report: TranslationDiagnostic, sourceText?: string): Promise<void> {
   let copied = false
-  try { copied = (await $.ui.copy({ surface, text: JSON.stringify(report, null, 2) })).isCopied }
+  const contents = sourceText === undefined ? report : { ...report, sourceText }
+  try { copied = (await $.ui.copy({ surface, text: JSON.stringify(contents, null, 2) })).isCopied }
   catch { /* Clipboard details are neither user diagnostics nor translation errors. */ }
   try {
-    $.ui.toast(copied ? "已复制翻译错误信息，可粘贴用于反馈。" : `复制失败，请手动复制界面上的诊断摘要：${diagnosticSummary(report)}`)
+    if (copied) $.ui.toast(sourceText === undefined ? "已复制翻译错误信息。" : "已复制翻译错误信息和原文。")
+    else $.ui.toast(`复制失败，请手动复制界面上的诊断摘要：${diagnosticSummary(report)}`)
   } catch { /* A missing notification surface must not affect retry or the original. */ }
 }

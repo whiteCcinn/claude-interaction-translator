@@ -72,11 +72,17 @@ test("output failure remains visible without input failure wording or private so
     await clock.sleep(500)
     return { value: { exitCode: 1, stdout: "partial reply", stderr: "private diagnostics", isStdoutTruncated: false, isStderrTruncated: false } }
   })
+  const first = "Private original reply.\n"
+  const second = "Second `line`."
   on("turn.step", async function* (_, e) {
-    yield { kind: "text", index: 0, text: "Private original reply." }
+    yield { kind: "text", index: 0, text: first }
+    yield { kind: "text", index: 1, text: second }
     yield stop
-    return { ...e, answer: "Private original reply.", toolUses: [], stopReason: "end_turn", usage: null }
+    return { ...e, answer: first + second, toolUses: [], stopReason: "end_turn", usage: null }
   })
+  let report = ""
+  on("ui.copy", (_, e) => { report = e.text; return { value: { isCopied: true } } })
+  on("ui.toast", () => ({ value: undefined }))
   on("prompt.submit", (_, e) => ({ text: e.text }))
   await start($)
   const ui = await $.ui.mount({ plugin: "interaction-translator", surface: "terminal", component: "AbovePrompt", props })
@@ -88,6 +94,10 @@ test("output failure remains visible without input failure wording or private so
   expect(title).toBeDefined()
   expect(title?.includes("原文未发送")).toBe(false)
   expect(await ui.find({ type: "Text", text: /private diagnostics|Private original|partial reply/ })).toBe(undefined)
+  await ui.press({ key: "copy-translation-error" })
+  expect(JSON.parse(report).sourceText).toBe(first + second)
+  expect(report).not.toContain("__PT_BOUNDARY_")
+  expect(report).not.toContain("private diagnostics")
   await clock.advance(6000)
   expect(await ui.find({ type: "Text", text: /输出翻译失败/ })).toBeDefined()
   await $.prompt.submit({ text: "/help", origin: { kind: "composer" }, wait: false })

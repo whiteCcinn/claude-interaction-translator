@@ -1,12 +1,26 @@
 import { expect, test } from "claude-code/testing"
 import type { EngineInterface } from "claude-code"
 import { automaticQuestionDisplay, clearDisplay, closeQuestionDisplay, createDisplayState, displayEntry, manualDisplay, MAX_DISPLAY_ENTRIES, MAX_DISPLAY_PENDING, scheduleDisplay } from "../hooks/display-translation"
-import { parseQuestions, prepareQuestionTranslation, questionSource, questionTranslationPrompt, restoreQuestionTranslation } from "../hooks/question-translation"
+import { parseQuestions, prepareQuestionTranslation, questionDiagnosticSource, questionSource, questionTranslationPrompt, restoreQuestionTranslation } from "../hooks/question-translation"
 
 const question = () => ({ question: "Where should jobs run?", header: "Runtime", multiSelect: false, options: [
   { label: "Admin binary", description: "Keep existing imports.", extra: "unchanged" },
   { label: "Sidecar", description: "Move the business code." },
 ] })
+
+test("question error copy projects only the original visible fields", () => {
+  const input = question()
+  const source = questionSource([{ ...input, opaque: "host-state", options: [
+    { ...input.options[0], preview: "Preview with\nnewlines." }, input.options[1],
+  ] }])
+  const text = questionDiagnosticSource(source ?? "")
+  expect(JSON.parse(text ?? "")).toEqual([{
+    question: input.question, header: input.header, multiSelect: false, options: [
+      { label: "Admin binary", description: "Keep existing imports.", preview: "Preview with\nnewlines." },
+      { label: "Sidecar", description: "Move the business code." },
+    ],
+  }])
+})
 const translations: Record<string, string> = {
   "Where should jobs run?": "任务应该在哪里运行？", Runtime: "运行方式", "Admin binary": "Admin 可执行程序",
   "Keep existing imports.": "保留现有导入。", Sidecar: "边车服务", "Move the business code.": "迁移业务代码。",

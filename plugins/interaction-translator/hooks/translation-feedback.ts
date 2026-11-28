@@ -13,6 +13,7 @@ export type Feedback = {
   frame: number
   detail: string
   diagnostic?: TranslationDiagnostic
+  diagnosticSource?: string
   deliveryUnconfirmed?: boolean
   signal: AbortSignal
   timer?: Timer
@@ -64,7 +65,7 @@ export async function startFeedback($: EngineInterface, state: FeedbackState, st
   return handle
 }
 
-export async function finishFeedback($: EngineInterface, state: FeedbackState, handle: Feedback | undefined, succeeded: boolean, detail?: string, diagnostic?: TranslationDiagnostic) {
+export async function finishFeedback($: EngineInterface, state: FeedbackState, handle: Feedback | undefined, succeeded: boolean, detail?: string, diagnostic?: TranslationDiagnostic, diagnosticSource?: string) {
   if (!handle) return
   handle.timer?.cancel()
   if (state.current !== handle) return handle.dispose()
@@ -79,6 +80,7 @@ export async function finishFeedback($: EngineInterface, state: FeedbackState, h
   handle.diagnostic = !succeeded && diagnostic ? { ...diagnostic,
     ...(Number.isFinite(handle.elapsed) && handle.elapsed >= 0 ? { elapsedMs: Math.round(handle.elapsed * 1000) } : {}),
   } : undefined
+  handle.diagnosticSource = handle.diagnostic ? diagnosticSource : undefined
   if (detail !== undefined) {
     const preview = succeeded && handle.stage === "input" ? withoutPasteDelimiters(detail) : detail
     handle.detail = preview.replace(/\s+/g, " ").slice(0, 180)

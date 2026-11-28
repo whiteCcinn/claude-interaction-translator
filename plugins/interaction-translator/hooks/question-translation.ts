@@ -41,6 +41,14 @@ export function parseQuestions(text: string): ChoiceQuestion[] | undefined {
   } catch { return undefined }
 }
 
+export function questionDiagnosticSource(source: string): string | undefined {
+  const questions = parseQuestions(source)
+  return questions && JSON.stringify(questions.map(({ question, header, multiSelect, options }) => ({
+    question, header, multiSelect,
+    options: options.map(({ label, description, preview }) => ({ label, description, preview })),
+  })), null, 2)
+}
+
 export function prepareQuestionTranslation(source: string): PreparedQuestionTranslation | undefined {
   const original = parseQuestions(source)
   if (!original) return undefined

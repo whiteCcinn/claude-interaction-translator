@@ -12,7 +12,7 @@ import { protectedTextFormat, translateProtectedText } from "./segmented-transla
 import { translationFailureHint } from "./translation-errors"
 import type { TranslationFailure } from "./translation-errors"
 import { copyTranslationDiagnostic, createTranslationDiagnostic, diagnosticSummary } from "./translation-diagnostics"
-import { assistantDisplayAllowed, automaticQuestionDisplay, cancelFinalDisplay, clearDisplay, closeQuestionDisplay, createDisplayState, displayCodeOnly, displayEntry, displayFailure, displayOnly, displayQueueFailure, displaySourceAllowed, finalDisplay, hideDisplay, incompleteCode, leaveDisplayViewport, manualDisplay, manualDisplayChoices, manualDisplayTarget, partialDisplayLabel, partialDisplayStatus, recordFreshResponse, requestDisplay, retryDisplay, scheduleDisplay, selectManualDisplay, togglePartialDisplay } from "./display-translation"
+import { assistantDisplayAllowed, automaticQuestionDisplay, cancelFinalDisplay, clearDisplay, closeQuestionDisplay, createDisplayState, displayCodeOnly, displayDiagnosticSource, displayEntry, displayFailure, displayOnly, displayQueueFailure, displaySourceAllowed, finalDisplay, hideDisplay, incompleteCode, leaveDisplayViewport, manualDisplay, manualDisplayChoices, manualDisplayTarget, partialDisplayLabel, partialDisplayStatus, recordFreshResponse, requestDisplay, retryDisplay, scheduleDisplay, selectManualDisplay, togglePartialDisplay } from "./display-translation"
 import { parseQuestions, questionSource, questionTranslationLoading } from "./question-translation"
 import { clearPreparedInputs, discardPreparedInput, hasPendingPreparedInputs, prepareInput, submittedInputText, takePreparedInput } from "./input-history"
 import type { PreparedInput } from "../types"
@@ -249,7 +249,7 @@ export function register(on: On, options: PluginOptions) {
       Text({ color: "red", wrap: "truncate-end", children: [entry.failure === "queue" ? displayQueueFailure(languages.output) : displayFailure(languages.output, entry.translationFailure)] }),
       ...(entry.diagnostic ? [
         Text({ dimColor: true, wrap: "truncate-end", children: [diagnosticSummary(entry.diagnostic)] }),
-        ...(!classic ? [Button({ key: "copy-question-error", label: "复制错误信息 / Copy error", onPress: () => entry.diagnostic ? copyTranslationDiagnostic($, e.surface, entry.diagnostic) : undefined })] : []),
+        ...(!classic ? [Button({ key: "copy-question-error", label: "复制错误信息 / Copy error", onPress: () => entry.diagnostic ? copyTranslationDiagnostic($, e.surface, entry.diagnostic, displayDiagnosticSource(entry)) : undefined })] : []),
       ] : []),
       ...(!classic ? [Button({ key: "retry-question-translation", label: "重试翻译 / Retry",
         onPress: () => requestDisplay($, options, configuration, display, entry, languages.reply, languages.output) })] : []),
@@ -294,7 +294,7 @@ export function register(on: On, options: PluginOptions) {
       await next({ ...e, props: { ...e.props, text: partial.text } })] : [await next(e),
       Text({ color: "red", children: [entry?.failure === "queue" ? displayQueueFailure(languages.output) : displayFailure(languages.output, failure)] })]
     children.push(Text({ dimColor: true, children: [diagnosticSummary(diagnostic)] }), Button({ key: "copy-output-error", label: "复制错误信息 / Copy error",
-      onPress: () => copyTranslationDiagnostic($, e.surface, diagnostic) }))
+      onPress: () => copyTranslationDiagnostic($, e.surface, diagnostic, e.props.text) }))
     if (entry?.partial) children.push(Button({ key: "toggle-partial-output", label: partialDisplayLabel(languages.output, entry.showPartial),
       onPress: () => togglePartialDisplay($, display, entry) }))
     if (entry?.phase === "error") {
@@ -327,7 +327,7 @@ export function register(on: On, options: PluginOptions) {
         ...(entry.partial ? [Button({ key: "toggle-selected-partial", label: partialDisplayLabel(languages.output, entry.showPartial), hotkey: "v",
           onPress: () => togglePartialDisplay($, display, entry) })] : []),
         ...(entry.phase === "error" && entry.diagnostic && !copyingInput ? [Button({ key: "copy-selected-error", label: "复制错误信息 / Copy error", hotkey: "c",
-          onPress: () => entry.diagnostic ? copyTranslationDiagnostic($, e.surface, entry.diagnostic) : undefined })] : []),
+          onPress: () => entry.diagnostic ? copyTranslationDiagnostic($, e.surface, entry.diagnostic, displayDiagnosticSource(entry)) : undefined })] : []),
       ] }),
     ] }) : undefined
     if (!current) return controls ? Box({ flexDirection: "column", children: [await next(e), controls] }) : next(e)
@@ -348,7 +348,7 @@ export function register(on: On, options: PluginOptions) {
     if (current.detail && (current.phase === "error" ? contentRows >= 3 : feedbackRows >= 4 && contentRows >= 2)) content.push(Text({ dimColor: true, children: [current.detail], wrap: "truncate-end" }))
     if (current.phase === "error" && current.diagnostic && contentRows >= 4) content.push(Text({ dimColor: true, children: [diagnosticSummary(current.diagnostic)], wrap: "truncate-end" }))
     if (current.phase === "error" && current.diagnostic && contentRows >= 2 && (!entry?.diagnostic || copyingInput)) content.push(Button({ key: "copy-translation-error", label: "复制错误信息 / Copy error", hotkey: "c",
-      onPress: () => current.diagnostic ? copyTranslationDiagnostic($, e.surface, current.diagnostic) : undefined }))
+      onPress: () => feedback.current === current && current.diagnostic ? copyTranslationDiagnostic($, e.surface, current.diagnostic, current.diagnosticSource) : undefined }))
     return Box({
       flexDirection: "column",
       children: [
@@ -472,7 +472,7 @@ export function register(on: On, options: PluginOptions) {
       const deferred = finalOutput.lastStep
       if (released && !inputAccepted && deferred?.complete && feedback.interactive && !next.signal.aborted) await refreshFinalDisplay($, finalOutput, deferred)
       await finishFeedback($, feedback, current, Boolean(translated), translated ?? errorHint,
-        translated ? undefined : createTranslationDiagnostic(options, "input", inputFailure ?? { kind: "unknown" }))
+        translated ? undefined : createTranslationDiagnostic(options, "input", inputFailure ?? { kind: "unknown" }), e.text)
     }
   }).catch((_, e, next) => {
     return next.called ? next(e) : { drop: FAILURE }
@@ -568,7 +568,8 @@ export function register(on: On, options: PluginOptions) {
         if (!rewritten) failureDetail = translationFailureHint(outputFailureReason, languages.output)
       } finally {
         await finishFeedback($, feedback, current, rewritten !== undefined, rewritten ? undefined : failureDetail,
-          rewritten ? undefined : createTranslationDiagnostic(options, "output", outputFailureReason))
+          rewritten ? undefined : createTranslationDiagnostic(options, "output", outputFailureReason),
+          current && !rewritten ? plan.runs.slice(plan.start).map(run => run.parts.join("")).join("") : undefined)
       }
     }
     const lastText = chunks.findLastIndex(chunk => chunk.kind === "text")
