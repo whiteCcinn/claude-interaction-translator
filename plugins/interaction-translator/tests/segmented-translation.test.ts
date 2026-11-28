@@ -213,6 +213,7 @@ test("Codex retries a lone short span as plain text and validates it under the s
         expect(argv).not.toContain("--output-schema")
         const instructions = argv.find(argument => argument.startsWith("developer_instructions=")) ?? ""
         expect(instructions).toContain("return only the complete translated fragment as plain text")
+        expect(instructions).toContain("minimum number of letters or digits is 8")
         expect(instructions + input).not.toContain("sample_status")
         return { exitCode: 0, stdout: finalText, stderr: "", isStdoutTruncated: false, isStderrTruncated: false }
       }

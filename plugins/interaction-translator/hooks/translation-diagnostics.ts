@@ -2,7 +2,7 @@ import type { EngineInterface, PluginOptions, RenderSurface } from "claude-code"
 import { DEFAULT_CODEX_TIMEOUT_SECONDS, MAX_CODEX_TIMEOUT_SECONDS } from "./configuration"
 import { translationFailureCode } from "./translation-errors"
 import type { TranslationFailure } from "./translation-errors"
-import { SEGMENT_REJECTION_REASONS } from "./protected-segments"
+import { MAX_TEXT_SEGMENTS, SEGMENT_REJECTION_REASONS } from "./protected-segments"
 import type { SegmentRejection } from "./protected-segments"
 
 export type TranslationDiagnostic = {
@@ -26,6 +26,7 @@ export type TranslationDiagnostic = {
   segmentDuplicate?: number
   segmentUnexpected?: number
   segmentRejected?: Partial<Record<SegmentRejection, number>>
+  segmentUnresolvedIds?: number[]
 }
 
 // Construct reports field-by-field; never spread options or provider errors.
@@ -55,6 +56,11 @@ export function createTranslationDiagnostic(options: PluginOptions, stage: Trans
     if (Number.isSafeInteger(v.missing) && v.missing >= 0) result.segmentMissing = v.missing
     if (Number.isSafeInteger(v.duplicate) && v.duplicate >= 0) result.segmentDuplicate = v.duplicate
     if (Number.isSafeInteger(v.unexpected) && v.unexpected >= 0) result.segmentUnexpected = v.unexpected
+    if (Array.isArray(v.unresolvedIds)) {
+      const limit = Math.min(result.segmentExpected ?? 0, MAX_TEXT_SEGMENTS)
+      const ids = [...new Set(v.unresolvedIds.slice(0, MAX_TEXT_SEGMENTS).filter(id => Number.isSafeInteger(id) && id >= 0 && id < limit))]
+      if (ids.length) result.segmentUnresolvedIds = ids
+    }
     for (const reason of SEGMENT_REJECTION_REASONS) {
       const count = v.rejected?.[reason]
       if (typeof count === "number" && Number.isSafeInteger(count) && count > 0) {

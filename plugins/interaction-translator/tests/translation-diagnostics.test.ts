@@ -15,6 +15,10 @@ test("shareable reports contain only allowlisted fields and bounded numeric meta
   expect(diagnosticSummary(diagnostic)).toContain("1.2s")
   expect(createTranslationDiagnostic({}, "input", { kind: "api-http", status: 429 }, NaN)).toEqual({ reportVersion: 2, plugin: "interaction-translator", code: "TR_API_HTTP", backend: "api", stage: "input", httpStatus: 429 })
   expect(createTranslationDiagnostic({ backend: "codex-cli", codex_timeout_seconds: 601 }, "input", { kind: "configuration" }).timeoutSeconds).toBe(undefined)
+  const segments = createTranslationDiagnostic(options, "output", { kind: "segments", validation: {
+    expected: 5, observed: 3, missing: 2, duplicate: 0, unexpected: 2, unresolvedIds: [1, 4, 1, -1, 5, 0.5],
+  } })
+  expect(segments.segmentUnresolvedIds).toEqual([1, 4])
 })
 
 test("a retry while the old diagnostic clock is pending cannot revive its report", async () => {

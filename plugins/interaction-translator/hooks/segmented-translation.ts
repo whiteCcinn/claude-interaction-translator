@@ -2,7 +2,7 @@ import type { EngineInterface, PluginOptions } from "claude-code"
 import type { ConfigurationState } from "./configuration-runtime"
 import type { TranslationDirection } from "./languages"
 import type { protectText } from "./protected-text"
-import { assembleProtectedBatch, hasEllipsis, hasTranslationStructure, parseSegmentResponse, prepareProtectedBatch, segmentRequest, unresolvedSegments } from "./protected-segments"
+import { assembleProtectedBatch, hasEllipsis, hasTranslationStructure, minimumTranslatedProseLength, parseSegmentResponse, prepareProtectedBatch, segmentRequest, unresolvedSegments } from "./protected-segments"
 import type { ProtectedField, SegmentRejection, SegmentValidation } from "./protected-segments"
 import { requestTranslation, translationFailure } from "./translation-client"
 import type { CodexSegmentSchema, TranslationResult } from "./translation-client"
@@ -73,7 +73,7 @@ export async function translateProtectedFields($: EngineInterface, options: Plug
     const singleSpan = repairAsText === undefined ? undefined : plan.segments[repairAsText]
     const shortExample = singleSpan?.inlineAfter && direction?.target === "cn" ? CHINESE_SINGLE_REPAIR_EXAMPLE : ""
     const instructions = singleSpan
-      ? `${prompt}\nThe input is the source prose for ID ${singleSpan.id}.\n${SINGLE_REPAIR_INSTRUCTIONS}${shortExample}${repairGuidance}`
+      ? `${prompt}\nThe input is the source prose for ID ${singleSpan.id}.\n${SINGLE_REPAIR_INSTRUCTIONS}\nThe minimum number of letters or digits is ${minimumTranslatedProseLength(singleSpan.text)}. Punctuation does not count. For an isolated connector, use a word that expresses its relationship.${shortExample}${repairGuidance}`
       : `${prompt}\nTranslate a JSON array of numbered nonempty prose spans. ${responseFormat}\n${SEGMENT_INSTRUCTIONS}${predicateExamples}${repairGuidance}`
     // Start the first request before awaiting its diagnostic clock so a
     // prioritized question cannot be overtaken by a plain assistant request.
@@ -131,7 +131,7 @@ export async function translateProtectedFields($: EngineInterface, options: Plug
     }
     for (const id of ids) values.delete(id)
   }
-  const failure = translationFailure({ kind: "segments", validation: { ...last, expected: plan.segments.length, observed: values.size, missing: ids.length } })
+  const failure = translationFailure({ kind: "segments", validation: { ...last, expected: plan.segments.length, observed: values.size, missing: ids.length, unresolvedIds: ids } })
   if (includePartial && fields.length === 1 && ids.length === 1 && values.size) {
     return { ...failure, partialText: assembleProtectedBatch(plan, values, true)?.[0] }
   }

@@ -4,7 +4,7 @@ import type { TranslationDirection } from "./languages"
 type ProtectedText = ReturnType<typeof protectText>
 export type ProtectedField = { protectedText: ProtectedText; field: string }
 type Piece = string | { id: number; leading: string; trailing: string }
-type Segment = { id: number; field: string; text: string; inlineBefore: boolean; inlineAfter: boolean }
+type Segment = { id: number; field: string; text: string; inlineBefore: boolean; inlineAfter: boolean; allowEnumerationComma: boolean }
 export type ProtectedBatch = { fields: { pieces: Piece[] }[]; segments: Segment[]; prefixes: string[] }
 export const SEGMENT_REJECTION_REASONS = ["responseShape", "unknownId", "textType", "empty", "short", "structure", "control", "placeholder", "ellipsis"] as const
 export type SegmentRejection = typeof SEGMENT_REJECTION_REASONS[number]
@@ -16,6 +16,7 @@ export type SegmentValidation = {
   duplicate: number
   unexpected: number
   rejected?: Partial<Record<SegmentRejection, number>>
+  unresolvedIds?: number[]
 }
 export const MAX_TEXT_SEGMENTS = 512
 const letters = /\p{L}/u
@@ -39,14 +40,18 @@ export function hasTranslationStructure(text: string): boolean { return structur
 
 function proseSize(text: string): number { return text.replace(/[^\p{L}\p{N}]/gu, "").length }
 
+export function minimumTranslatedProseLength(source: string): number { return Math.ceil(proseSize(source) / 8) }
+
 function segmentTextIssue(segment: Segment, value: string): TextRejection | undefined {
   if (!value) return "empty"
   if (hasTranslationStructure(value)) return "structure"
   const ellipses = value.match(ellipsisPattern)?.length ?? 0
   if (ellipses > 0 && ellipses > (segment.text.match(ellipsisPattern)?.length ?? 0)) return "ellipsis"
+  // A CJK enumeration comma expresses the final conjunction of an inline list.
+  if (segment.allowEnumerationComma && value === "、") return undefined
   // English/French -> CJK may contract heavily. This deliberately generous
   // floor catches near-empty summaries, not arbitrary semantic omissions.
-  if (proseSize(value) < Math.ceil(proseSize(segment.text) / 8)) return "short"
+  if (proseSize(value) < minimumTranslatedProseLength(segment.text)) return "short"
 }
 
 function removeInlineEllipses(segment: Segment, value: string): string {
@@ -64,7 +69,7 @@ function removeInlineEllipses(segment: Segment, value: string): string {
 
 export function prepareProtectedBatch(fields: readonly ProtectedField[], direction?: TranslationDirection): ProtectedBatch | undefined {
   const plan: ProtectedBatch = { fields: [], segments: [], prefixes: [] }
-  const omitStrandedArticle = direction?.source === "en" && (direction.target === "cn" || direction.target === "jp")
+  const englishToCjk = direction?.source === "en" && (direction.target === "cn" || direction.target === "jp")
   for (const source of fields) {
     const p = source.protectedText
     if (!p.prefix) return undefined
@@ -89,7 +94,7 @@ export function prepareProtectedBatch(fields: readonly ProtectedField[], directi
     for (const [gap, raw] of gaps.entries()) {
       const kept = keeps[gap]
       const inlineAfter = kept !== undefined && inlineCode.test(kept)
-      const mayOmitArticle = omitStrandedArticle && inlineAfter
+      const mayOmitArticle = englishToCjk && inlineAfter
       // Recognize a whole gap before splitting tabs so sentence punctuation
       // and its spacing stay local, as in "name. The [inline code] ...".
       const articleBoundary = mayOmitArticle ? strandedArticle.exec(raw)?.[1] : undefined
@@ -115,10 +120,12 @@ export function prepareProtectedBatch(fields: readonly ProtectedField[], directi
           if (!letters.test(text)) { pieces.push(span); return true }
           if (plan.segments.length >= MAX_TEXT_SEGMENTS) return false
           const id = plan.segments.length
+          const before = inlineBefore && offset === 0 && !prefix
+          const after = inlineAfter && atEnd
+          const allowEnumerationComma = englishToCjk && before && after && /^(?:, *)?and$/i.test(text)
+            && /^[ \t]*,[ \t]*$/.test(gaps[gap - 1] ?? "") && inlineCode.test(keeps[gap - 2] ?? "")
           plan.segments.push({
-            id, field: source.field, text,
-            inlineBefore: inlineBefore && offset === 0 && !prefix,
-            inlineAfter: inlineAfter && atEnd,
+            id, field: source.field, text, inlineBefore: before, inlineAfter: after, allowEnumerationComma,
           })
           pieces.push({ id, leading, trailing })
           return true

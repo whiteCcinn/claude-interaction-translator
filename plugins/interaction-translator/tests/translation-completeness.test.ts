@@ -121,6 +121,31 @@ test("the length guard still rejects loss of the subject before a protected name
   expect(assembleProtectedBatch(plan, parsed.values)).toBe(undefined)
 })
 
+test("a CJK enumeration comma can translate the final conjunction of an inline code list", () => {
+  for (const target of ["cn", "jp"] as const) {
+    for (const conjunction of ["and", ", and"]) {
+      const source = `\`first\`, \`second\`${conjunction.startsWith(",") ? "" : " "}${conjunction} \`third\`.`
+      const plan = prepareProtectedBatch([{ protectedText: protectText(source), field: "prose" }], { source: "en", target })
+      if (!plan) throw new Error("Missing translation plan")
+      const accepted = parseSegmentResponse('[{"id":0,"text":"、"}]', plan)
+      expect(assembleProtectedBatch(plan, accepted.values)).toEqual([source.replace(conjunction, "、")])
+      for (const invalid of ["", "。", "…", "、，"]) {
+        expect(assembleProtectedBatch(plan, parseSegmentResponse(JSON.stringify([{ id: 0, text: invalid }]), plan).values)).toBe(undefined)
+      }
+    }
+  }
+
+  for (const [source, target] of [
+    ["`first` and `second`", "cn"], ["`first`, `second` or `third`", "cn"],
+    ["`first`, `second` and `third`", "fr"], ["`first`, `second`\nand `third`", "cn"],
+    ["`first`, `second` and all of `third`", "cn"],
+  ] as const) {
+    const plan = prepareProtectedBatch([{ protectedText: protectText(source), field: "prose" }], { source: "en", target })
+    if (!plan) throw new Error("Missing translation plan")
+    expect(parseSegmentResponse('[{"id":0,"text":"、"}]', plan).validation.rejected).toEqual({ short: 1 })
+  }
+})
+
 test("counts and timestamps in structured replies remain verbatim outside the request", () => {
   const source = "| Time | Count |\r\n| --- | --- |\r\n| 14:11:00 | 1,200.5 |\r\n| 14:13:00 | −7.25% |\r\n- **324 `worker` tasks failed.**\r\n- At 15:30 UTC, keep `limit`."
   const plan = planFor(source)
@@ -314,6 +339,7 @@ test("93 of 94 validated spans are viewable without replacing the default origin
   expect(await row.find({ type: "Text", text: /部分译文.*93\/94/ })).toBeDefined()
   await row.press({ key: "copy-output-error" })
   expect(JSON.parse(report).sourceText).toBe(source)
+  expect(JSON.parse(report).segmentUnresolvedIds).toEqual([93])
   await band.press({ key: "toggle-selected-partial" })
   expect(await row.find({ type: "Markdown", text: source })).toBeDefined()
   expect(calls).toEqual([94, 1, 1])
