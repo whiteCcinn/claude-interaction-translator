@@ -1,4 +1,5 @@
 const pastedContentTag = /<(\/?)pasted_content id="([0-9a-f]{4})">/
+export const HTML_LINE_BREAK = /<[bB][rR][ \t]*\/?>/
 
 export function withoutPasteDelimiters(text: string): string {
   if (!text.includes("<pasted_content ")) return text

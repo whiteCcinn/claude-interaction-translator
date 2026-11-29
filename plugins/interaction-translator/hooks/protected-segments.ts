@@ -1,3 +1,4 @@
+import { HTML_LINE_BREAK } from "./protected-text"
 import type { protectText } from "./protected-text"
 import type { TranslationDirection } from "./languages"
 
@@ -33,7 +34,7 @@ export function hasEllipsis(text: string): boolean { return text.match(ellipsisP
 // and table pipes must not depend on a model preserving an otherwise empty gap.
 // Escaped delimiters stay together so a literal pipe cannot become a table cell.
 function structurePattern(): RegExp {
-  return /\r\n|[\r\n\t\u2028\u2029]|\\[\\|*_~]|[|*]|__|~~/g
+  return new RegExp(String.raw`\r\n|[\r\n\t\u2028\u2029]|\\[\\|*_~]|[|*]|__|~~|${HTML_LINE_BREAK.source}`, "g")
 }
 
 export function hasTranslationStructure(text: string): boolean { return structurePattern().test(text) || spanPrefix.test(text) }

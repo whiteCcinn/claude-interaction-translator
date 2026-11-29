@@ -11,6 +11,7 @@ import type { ConfigurationState } from "./configuration-runtime"
 import { clearFeedback, finishFeedback, startFeedback } from "./translation-feedback"
 import type { Feedback, FeedbackState } from "./translation-feedback"
 import { assembleQuestionFields, prepareQuestionTranslation, questionDiagnosticSource, questionFieldsPrompt } from "./question-translation"
+import { expandTerminalTableBreaks } from "./terminal-table"
 
 export const MAX_DISPLAY_ENTRIES = 128
 export const MAX_DISPLAY_BYTES = 4 * 1024 * 1024
@@ -273,10 +274,11 @@ export async function translateDisplay($: EngineInterface, options: PluginOption
     if ("drop" in result) {
       entry.translationFailure = result.failure
       if (result.partialText !== undefined && result.failure?.kind === "segments") {
-        const bytes = reserveDisplayText(state, entry, result.partialText)
+        const text = entry.surface === "terminal" ? expandTerminalTableBreaks(result.partialText) : result.partialText
+        const bytes = reserveDisplayText(state, entry, text)
         if (bytes !== undefined) {
           const { observed, expected } = result.failure.validation
-          entry.partial = { text: result.partialText, bytes, observed, expected }
+          entry.partial = { text, bytes, observed, expected }
         }
       }
       entry.phase = "error"
@@ -288,8 +290,9 @@ export async function translateDisplay($: EngineInterface, options: PluginOption
       entry.phase = "error"
       return
     }
-    if (reserveDisplayText(state, entry, translated) === undefined) { entry.translationFailure = { kind: "capacity" }; entry.phase = "error"; return }
-    entry.translated = translated
+    const text = entry.kind === "assistant" && entry.surface === "terminal" ? expandTerminalTableBreaks(translated) : translated
+    if (reserveDisplayText(state, entry, text) === undefined) { entry.translationFailure = { kind: "capacity" }; entry.phase = "error"; return }
+    entry.translated = text
     entry.phase = "ready"
   } catch {
     if (state.entries.get(entry.key) === entry && entry.controller === controller && !controller.signal.aborted) entry.phase = "error"

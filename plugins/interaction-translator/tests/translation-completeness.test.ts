@@ -155,6 +155,15 @@ test("counts and timestamps in structured replies remain verbatim outside the re
   expect(assembleProtectedBatch(plan, parsed.values)).toEqual([source.replace("Time", "时间").replace("Count", "数量").replace("tasks failed.", "项任务失败。").replace("At 15:30 UTC, keep", "在 15:30 UTC 保留")])
 })
 
+test("authored HTML line breaks in Markdown remain local to the translation scaffold", () => {
+  const source = "| Rule | Example |\n| --- | --- |\n| Check | `alpha`<br>`beta`<BR />Keep `gamma` |"
+  const plan = planFor(source)
+  expect(plan.segments.map(row => row.text)).toEqual(["Rule", "Example", "Check", "Keep"])
+  const translations = ["规则", "示例", "检查", "保留"]
+  const parsed = parseSegmentResponse(JSON.stringify(translations.map((text, id) => ({ id, text }))), plan)
+  expect(assembleProtectedBatch(plan, parsed.values)).toEqual(["| 规则 | 示例 |\n| --- | --- |\n| 检查 | `alpha`<br>`beta`<BR />保留 `gamma` |"])
+})
+
 test("CJK inline article handling preserves headings, emphasis, table cells and meaningful words", () => {
   const source = "- **The `trace` type stays available.**\n> 1. The `reader` remains optional.\n| The `field` exists. | No `clock` needed. |\n**The** `literal`\nThe summary stays available."
   const fields = [{ protectedText: protectText(source), field: "prose" }]
