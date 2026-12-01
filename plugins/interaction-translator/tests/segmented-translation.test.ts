@@ -4,6 +4,7 @@ import { protectText } from "../hooks/protected-text"
 import { prepareProtectedBatch, assembleProtectedBatch, parseSegmentResponse, segmentRequest, MAX_TEXT_SEGMENTS } from "../hooks/protected-segments"
 import { translateProtectedText } from "../hooks/segmented-translation"
 import { createTranslationDiagnostic } from "../hooks/translation-diagnostics"
+import { translationPrompt } from "../hooks/languages"
 
 function engine(run: EngineInterface["process"]["run"], now: () => Promise<number> = async () => 0): EngineInterface {
   return { plugin: { name: "interaction-translator", root: "/tmp/scaffold-fixture" }, config: { list: async () => [] }, clock: { now }, process: { run } } as unknown as EngineInterface
@@ -232,6 +233,37 @@ test("Codex retries a lone short span as plain text and validates it under the s
       expect("failure" in result && result.failure?.kind === "segments" && result.failure.validation.rejected).toEqual({ short: 1 })
     }
   }
+})
+
+test("short predicate repair keeps the meaning between two fixed inline values", async () => {
+  const before = Array.from({ length: 18 }, (_, index) => `- Inspect \`fixture_${index}\`.`)
+  const after = Array.from({ length: 7 }, (_, index) => `- Inspect \`result_${index}\`.`)
+  const fragment = ", is flaky on"
+  const source = [...before, `\`fixture_test\`${fragment} \`fixture_branch\` too: it failed there once.`, ...after].join("\n")
+  const calls: number[] = []
+  const $ = engine(async (argv, init) => {
+    const input = init?.stdin ?? ""
+    const instructions = argv.find(argument => argument.startsWith("developer_instructions=")) ?? ""
+    expect(instructions + input).not.toContain("fixture_test")
+    expect(instructions + input).not.toContain("fixture_branch")
+    const rows = input === fragment ? undefined : JSON.parse(input) as { id: number; text: string }[]
+    calls.push(rows?.length ?? 1)
+    if (calls.length > 1) {
+      expect(instructions).toContain("ID 18 is between two fixed inline code values. Preserve the complete predicate")
+      expect(instructions).toContain("会间歇性失败，复现于")
+    }
+    if (calls.length === 1) expect(rows?.find(row => row.id === 18)?.text).toBe(fragment)
+    if (calls.length === 2) expect(rows).toEqual([{ id: 18, field: "prose", text: fragment }])
+    const stdout = rows
+      ? JSON.stringify(rows.map(({ id }) => ({ id, text: id === 18 ? "在" : id === 19 ? "，那里也失败过一次。" : "检查" })))
+      : "会间歇性失败，复现于"
+    return { exitCode: 0, stdout, stderr: "", isStdoutTruncated: false, isStderrTruncated: false }
+  })
+  const result = await translateProtectedText($, cli, {}, translationPrompt("cn", "en", "response", "segments"),
+    protectText(source), 8192, new AbortController().signal, { source: "en", target: "cn" })
+  expect(calls).toEqual([27, 1, 1])
+  expect(result).toEqual({ text: [...before.map(line => line.replace("Inspect", "检查")),
+    "`fixture_test`会间歇性失败，复现于 `fixture_branch` ，那里也失败过一次。", ...after.map(line => line.replace("Inspect", "检查"))].join("\n") })
 })
 
 test("the schema envelope still validates every ID and rejects extra top-level fields", () => {

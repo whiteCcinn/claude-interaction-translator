@@ -27,6 +27,7 @@ const SINGLE_REPAIR_INSTRUCTIONS = [
   "Code at the indicated positions will be restored locally. If the source ends with a verb that takes the following code as its object, recast the fragment so that object can still directly follow the translated verb. Do not add placeholders or Markdown.",
 ].join("\n")
 const CHINESE_SINGLE_REPAIR_EXAMPLE = "\nFor example, before protected code, translate ‘checks the record before returning’ as ‘先检查记录，再返回’ so the returned value can follow directly."
+const CHINESE_INLINE_PREDICATE_EXAMPLE = "For example, between two fixed values, translate ‘, is flaky on’ as ‘会间歇性失败，复现于’. The first value is what fails intermittently; the second follows ‘复现于’."
 
 const REPAIR_GUIDANCE: Record<Exclude<SegmentRejection, "responseShape" | "unknownId">, string> = {
   textType: "return the translation as a JSON string",
@@ -71,9 +72,9 @@ export async function translateProtectedFields($: EngineInterface, options: Plug
       ? 'Return only a JSON object with a single "segments" array of {id,text}, with every requested id exactly once.'
       : "Return only a JSON array of {id,text}, with every requested id exactly once."
     const singleSpan = repairAsText === undefined ? undefined : plan.segments[repairAsText]
-    const shortExample = singleSpan?.inlineAfter && direction?.target === "cn" ? CHINESE_SINGLE_REPAIR_EXAMPLE : ""
+    const shortExample = singleSpan?.inlineAfter && !singleSpan.inlineBefore && direction?.target === "cn" ? CHINESE_SINGLE_REPAIR_EXAMPLE : ""
     const instructions = singleSpan
-      ? `${prompt}\nThe input is the source prose for ID ${singleSpan.id}.\n${SINGLE_REPAIR_INSTRUCTIONS}\nThe minimum number of letters or digits is ${minimumTranslatedProseLength(singleSpan.text)}. Punctuation does not count. For an isolated connector, use a word that expresses its relationship.${shortExample}${repairGuidance}`
+      ? `${prompt}\nThe input is the source prose for ID ${singleSpan.id}.\n${SINGLE_REPAIR_INSTRUCTIONS}\nThe minimum number of letters or digits is ${minimumTranslatedProseLength(singleSpan.text)}. Punctuation does not count. If the entire source is a standalone connector, translate the connector itself.${shortExample}${repairGuidance}`
       : `${prompt}\nTranslate a JSON array of numbered nonempty prose spans. ${responseFormat}\n${SEGMENT_INSTRUCTIONS}${predicateExamples}${repairGuidance}`
     // Start the first request before awaiting its diagnostic clock so a
     // prioritized question cannot be overtaken by a plain assistant request.
@@ -117,12 +118,19 @@ export async function translateProtectedFields($: EngineInterface, options: Plug
       const corrections = [...byReason].map(([issue, group]) =>
         `${group.length === 1 ? "ID" : "IDs"} ${group.join(", ")}: ${REPAIR_GUIDANCE[issue]}.`)
       const ellipsisIds = byReason.get("ellipsis") ?? []
+      const shortIds = byReason.get("short") ?? []
       if (ellipsisIds.length) repairEllipses = new Set(ellipsisIds)
-      const anchored = [...ellipsisIds, ...(byReason.get("short") ?? [])]
+      const anchored = [...ellipsisIds, ...shortIds]
       const before = anchored.filter(id => plan.segments[id]?.inlineBefore)
       const after = anchored.filter(id => plan.segments[id]?.inlineAfter)
       if (before.length) corrections.push(`Inline code will be restored immediately before these IDs: ${before.join(", ")}.`)
       if (after.length) corrections.push(`Inline code will be restored immediately after these IDs: ${after.join(", ")}.`)
+      const between = shortIds.filter(id => plan.segments[id]?.inlineBefore && plan.segments[id]?.inlineAfter)
+      if (between.length) {
+        const subject = between.length === 1 ? `ID ${between[0]} is` : `IDs ${between.join(", ")} are`
+        corrections.push(`${subject} between two fixed inline code values. Preserve the complete predicate or relationship, including its action or property. If natural word order would move a fixed value, state the predicate first and use a phrase that introduces the following value. Do not return just a preposition or punctuation when the source says more.`)
+        if (direction?.source === "en" && direction.target === "cn") corrections.push(CHINESE_INLINE_PREDICATE_EXAMPLE)
+      }
       repairGuidance = "\nCorrect these validation errors in this request:\n" + corrections.join("\n")
       if (repairSchema === "no-ellipsis") {
         repairGuidance += SCHEMA_ELLIPSIS_INSTRUCTIONS
