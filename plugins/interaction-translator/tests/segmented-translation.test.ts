@@ -277,14 +277,20 @@ test("the schema envelope still validates every ID and rejects extra top-level f
   expect(ambiguous.values.size).toBe(0)
 })
 
-test("incomplete repair fails closed after at most two calls", async () => {
-  let calls = 0
-  const $ = engine(async () => { calls++; return { exitCode: 0, stdout: '[]', stderr: "", isStdoutTruncated: false, isStderrTruncated: false } })
-  const result = await translateProtectedText($, cli, {}, "Translate", protectText("Read `/tmp/a`."), 8192, new AbortController().signal)
-  expect("drop" in result && result.drop).toContain("TR_SEGMENT_INVALID")
-  expect(calls).toBe(2)
-  expect("text" in result).toBe(false)
-})
+for (const attempts of [1, 2]) {
+  test(`incomplete translation fails closed after at most ${attempts} calls`, async () => {
+    const timeouts: (number | undefined)[] = []
+    const $ = engine(async (_, init) => {
+      timeouts.push(init?.timeoutMs)
+      return { exitCode: 0, stdout: '[]', stderr: "", isStdoutTruncated: false, isStderrTruncated: false }
+    })
+    const singleRequest = attempts === 1 ? { remainingMs: 750 } : undefined
+    const result = await translateProtectedText($, cli, {}, "Translate", protectText("Read `/tmp/a`."), 8192, new AbortController().signal, undefined, { singleRequest })
+    expect("drop" in result && result.drop).toContain("TR_SEGMENT_INVALID")
+    expect(timeouts).toEqual(attempts === 1 ? [750] : [120000, 120000])
+    expect("text" in result).toBe(false)
+  })
+}
 
 test("pure code is assembled locally without starting a backend", async () => {
   let calls = 0

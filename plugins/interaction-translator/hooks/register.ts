@@ -18,6 +18,7 @@ import { parseQuestions, questionSource, questionTranslationLoading } from "./qu
 import { clearPreparedInputs, discardPreparedInput, hasPendingPreparedInputs, prepareInput, submittedInputText, takePreparedInput } from "./input-history"
 import type { PreparedInput } from "../types"
 import { canSkipInputTranslation, hasUntranslatedCjkInput, isChineseSettingQuestion, preservesSettingQuestion } from "./input-language"
+import { translatePromptInput } from "./input-translation"
 import { beginFinalStep, beginFinalSubmission, clearFinalOutput, completeFinalOutput, createFinalOutputState, finishFinalStep, finishFinalSubmission, recordFinalResponse, recordFinalStart, refreshFinalOutput, takeFinalDisplay } from "./final-output"
 import type { FinalOutputState, FinalStep } from "./final-output"
 import { queuedInput } from "./queued-input"
@@ -406,9 +407,6 @@ export function register(on: On, options: PluginOptions) {
     const chips = translateBeforeQueue ? [...new Set(source.match(IMAGE_CHIP) ?? [])] : []
     const protectedText = protectText(source, chips)
     const questionTarget = (code === "en" || code === "fr") && isChineseSettingQuestion(source) ? code : undefined
-    const questionInstructions = questionTarget
-      ? "\nTranslate this input as one standalone question. End the translation with a question mark."
-      : ""
     let errorHint = "请检查网络后重试。"
     let inputFailure: TranslationFailure | undefined
     let rejected: RejectedTranslation | undefined
@@ -417,9 +415,7 @@ export function register(on: On, options: PluginOptions) {
       if (!skipTranslation && e.origin.kind === "composer") current = await startFeedback($, feedback, "input", languages.input, code, next.signal)
       if (next.signal.aborted) return { drop: "Translation cancelled; this prompt was not sent." }
       const result = skipTranslation ? { text: source }
-        : await translateProtectedText($, options, configuration,
-          translationPrompt(code, languages.input, "instructions", protectedTextFormat(protectedText)) + questionInstructions,
-          protectedText, 1024, next.signal, { source: languages.input, target: code })
+        : await translatePromptInput($, options, configuration, protectedText, { source: languages.input, target: code }, next.signal, Boolean(questionTarget))
       if ("drop" in result) {
         inputFailure = result.failure ?? { kind: "unknown" }
         rejected = result.rejected

@@ -168,7 +168,7 @@ Send text or screenshots while Claude is working. Screenshot prompts are transla
 
 Before input translation, a local check examines the natural-language instructions. Confident matches to the prompt language pass through unchanged, without a translation API/Codex call or input progress card. For example, English input can go directly to an English prompt target; Claude's reply language still follows its separate setting. Code, paths and URLs do not influence detection. Mixed, uncertain or oversized input keeps the normal translation path.
 
-For English and French prompt targets, clearly untranslated Chinese or Japanese prose is blocked with `TR_INPUT_LANGUAGE` before the message reaches Claude. The check examines prose after excluding code, paths, and URLs.
+For English and French prompt targets, ordinary input that comes back clearly untranslated in Chinese or Japanese is retried once from the original. A Codex CLI retry uses the remaining timeout budget. Only a validated translation reaches Claude. If it still fails the language check, the plugin reports `TR_INPUT_LANGUAGE`. Code, paths, and URLs are excluded from language detection.
 
 | Mode | Interactive UI | Model history | `claude -p` |
 | --- | --- | --- | --- |

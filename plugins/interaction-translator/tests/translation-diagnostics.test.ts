@@ -149,7 +149,8 @@ test("copying an input validation error includes the rejected translation beside
   mock.clock(on)
   on("config.list", () => ({ value: [] }))
   const rejected = "请检查这个结果是否正确。"
-  on("process.run", () => ({ value: { exitCode: 0, stdout: rejected, stderr: "private diagnostics", isStdoutTruncated: false, isStderrTruncated: false } }))
+  let attempts = 0
+  on("process.run", () => ({ value: { exitCode: 0, stdout: ++attempts === 1 ? "请核对结果。" : rejected, stderr: "private diagnostics", isStdoutTruncated: false, isStderrTruncated: false } }))
   on("ui.render", { component: "AbovePrompt" }, ($, e) => $.ui.resolve(e).Box({ children: [] }))
   let report = ""
   on("ui.copy", (_, e) => { report = e.text; return { value: { isCopied: true } } })
@@ -157,6 +158,7 @@ test("copying an input validation error includes the rejected translation beside
   const band = await $.ui.mount({ plugin: "interaction-translator", surface: "terminal", component: "AbovePrompt", props })
   const source = "请检查结果并告诉我是否正确。"
   const result = await $.prompt.submit({ text: source, origin: { kind: "composer" }, wait: false })
+  expect(attempts).toBe(2)
   expect(result.drop).toContain("TR_INPUT_LANGUAGE")
   expect(await band.find({ text: /请检查这个结果/ })).toBe(undefined)
   await band.press({ key: "copy-translation-error" })

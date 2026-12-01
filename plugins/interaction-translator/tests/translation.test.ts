@@ -123,20 +123,60 @@ test("Codex blocks a Chinese paraphrase of a mixed technical question before com
   expect(row.message?.content).toEqual([{ type: "text", text: question }])
 })
 
+for (const { seconds, elapsedMs, retry } of [{ seconds: 300, elapsedMs: 8662, retry: true }, { seconds: 1, elapsedMs: 1000, retry: false }]) {
+  test(`Codex ${retry ? "retries" : "blocks"} the reported Chinese paraphrase within the input deadline`, { options: { backend: "codex-cli", language: "en", codex_timeout_seconds: seconds } }, async ($, on) => {
+    on("config.list", () => ({ value: [] }))
+    const clock = mock.clock(on)
+    const source = "发完版了，你检查一下线上服务是否正常中。"
+    const rejected = "已发布版本，你检查一下线上服务是否正常运行。"
+    const translation = "The release is out. Please check whether the production service is running normally."
+    const timeouts: (number | undefined)[] = []
+    let forwarded = 0
+    on("prompt.submit", (_, e) => { forwarded++; return { text: e.text } })
+    on("process.run", async (_, e) => {
+      expect(e.init?.stdin).toBe(source)
+      timeouts.push(e.init?.timeoutMs)
+      if (timeouts.length === 1) await clock.sleep(elapsedMs)
+      else expect(e.argv.find(arg => arg.startsWith("developer_instructions="))).toContain("Translate the original input into English")
+      return { value: { exitCode: 0, stdout: timeouts.length === 1 ? rejected : translation, stderr: "", isStdoutTruncated: false, isStderrTruncated: false } }
+    })
+    const pending = $.prompt.submit({ text: source, origin: { kind: "composer" }, wait: false })
+    await clock.advance(elapsedMs + 50)
+    const result = await pending
+    expect(timeouts).toEqual(retry ? [300000, 300000 - elapsedMs] : [1000])
+    expect(forwarded).toBe(retry ? 1 : 0)
+    if (!retry) {
+      expect(result.drop).toContain("TR_INPUT_LANGUAGE")
+      return
+    }
+    expect(result.drop).toBe(undefined)
+    const row = await $.session.append({ door: "prompt", origin: { kind: "composer" }, uuid: "language-repair", message: { type: "user", content: [{ type: "text", text: source }] } })
+    expect(row.message?.content).toEqual([{ type: "text", text: translation }])
+  })
+}
+
 test("API SDK rejects untranslated prose after restoring a protected literal", { options: { backend: "api", input_language: "auto", language: "fr" } }, async ($, on) => {
   on("config.list", () => ({ value: [] }))
   on("env.get", () => ({ value: "example-token" }))
   const source = "请核对回调是否使用 `昨天`。"
-  let output = "请检查回调有没有使用 __GLM_KEEP_0__。"
+  let recovery = false
+  let calls = 0
   on("http.fetch", (_, e) => {
     const request = JSON.parse(String(e.init?.body))
+    calls++
+    const repair = calls % 2 === 0
+    if (repair) expect(request.messages[0].content).toContain("Translate the original input into French")
+    expect(request.messages[1].content).not.toContain("`昨天`")
+    const output = repair && recovery ? "Vérifiez si le rappel utilise __GLM_KEEP_0__。" : "请检查回调有没有使用 __GLM_KEEP_0__。"
     const content = segmentResponse(request.messages[1].content, output)
     return { value: { ok: true, status: 200, headers: {}, text: JSON.stringify({ choices: [{ message: { content } }] }) } }
   })
   on("prompt.submit", (_, e) => ({ text: e.text }))
   expect((await $.prompt.submit({ text: source, origin: { kind: "sdk" }, wait: false })).drop).toContain("TR_INPUT_LANGUAGE")
-  output = "Vérifiez si le rappel utilise __GLM_KEEP_0__。"
+  expect(calls).toBe(2)
+  recovery = true
   expect((await $.prompt.submit({ text: source, origin: { kind: "sdk" }, wait: false })).text).toBe("Vérifiez si le rappel utilise `昨天`。")
+  expect(calls).toBe(4)
 })
 
 test("API accepts a French setting question and leaves embedded-question instructions alone", { options: { backend: "api", language: "fr" } }, async ($, on) => {
