@@ -79,7 +79,7 @@ for (const backend of ["api", "codex-cli"]) {
     expect(JSON.parse(report).stage).toBe("input")
     expect(JSON.parse(report).segmentMissing).toBe(2)
     expect(JSON.parse(report).sourceText).toBe(input)
-    expect(report).not.toContain("__GLM_KEEP_")
+    expect(JSON.parse(report).rejectedText).toBe("Keep __GLM_KEEP_0__.")
     await band.unmount()
   })
 
@@ -114,7 +114,7 @@ for (const backend of ["api", "codex-cli"]) {
     expect(JSON.parse(report).segmentObserved).toBe(0)
     expect(JSON.parse(report).segmentRejected).toEqual({ responseShape: 1 })
     expect(JSON.parse(report).sourceText).toBe(source)
-    expect(report).not.toContain("__GLM_KEEP_")
+    expect(JSON.parse(report).rejectedText).toBe(bad)
     expect(calls).toBe(2)
     await row.unmount()
   })

@@ -1,7 +1,7 @@
 import { expect, mock, test } from "claude-code/testing"
 import type { EngineInterface, PluginOptions } from "claude-code"
 import { mountFreshDisplay } from "./display-fixtures"
-import { createTranslationDiagnostic, diagnosticSummary } from "../hooks/translation-diagnostics"
+import { createTranslationDiagnostic, diagnosticSummary, rejectedTranslation } from "../hooks/translation-diagnostics"
 import { createDisplayState, displayEntry, requestDisplay, translateDisplay } from "../hooks/display-translation"
 
 const props = { hasSurvey: false, isCollapsed: false, isWorking: false, maxRows: 3, bodyColumns: 100, scroll: { offset: 0, bodyRows: 6 }, view: {} }
@@ -19,6 +19,14 @@ test("shareable reports contain only allowlisted fields and bounded numeric meta
     expected: 5, observed: 3, missing: 2, duplicate: 0, unexpected: 2, unresolvedIds: [1, 4, 1, -1, 5, 0.5],
   } })
   expect(segments.segmentUnresolvedIds).toEqual([1, 4])
+})
+
+test("rejected text preserves formatting and reports truncation without splitting Unicode", () => {
+  expect(rejectedTranslation("首行\n  次行")).toEqual({ text: "首行\n  次行" })
+  expect(rejectedTranslation("  \n")).toBe(undefined)
+  const prefix = "文".repeat(64 * 1024 - 1)
+  expect(rejectedTranslation(prefix + "🌍尾")).toEqual({ text: prefix, truncated: true })
+  expect(rejectedTranslation("未完成的译文", true)).toEqual({ text: "未完成的译文", truncated: true })
 })
 
 test("a retry while the old diagnostic clock is pending cannot revive its report", async () => {
@@ -79,6 +87,7 @@ for (const status of [401, 429, 503]) {
     expect(parsed.httpStatus).toBe(status)
     expect(parsed.backend).toBe("api")
     expect(parsed.stage).toBe("output")
+    expect(parsed.rejectedText).toBe(undefined)
     expect(report.includes("private")).toBe(false)
     expect(parsed.sourceText).toBe(source)
     expect(notice).toContain("已复制")
@@ -94,13 +103,20 @@ for (const failure of ["network", "json", "content", "length", "credentials"]) {
     on("fs.read", () => { throw new Error("private filesystem failure") })
     on("http.fetch", () => {
       if (failure === "network") throw new Error("private network details")
-      return { value: { ok: true, status: 200, headers: {}, text: failure === "json" ? "private malformed response" : JSON.stringify({ choices: [{ finish_reason: failure === "length" ? "length" : "stop", message: { content: "" } }] }) } }
+      return { value: { ok: true, status: 200, headers: {}, text: failure === "json" ? "private malformed response" : JSON.stringify({ choices: [{ finish_reason: failure === "length" ? "length" : "stop", message: { content: failure === "length" ? "还未译完" : "" } }] }) } }
     })
     on("ui.render", { component: "AssistantMessage" }, ($, e) => $.ui.resolve(e).Markdown({ text: e.props.text }))
+    let report = ""
+    on("ui.copy", (_, e) => { report = e.text; return { value: { isCopied: true } } })
+    on("ui.toast", () => ({ value: undefined }))
     const row = await mountFreshDisplay($, { plugin: "interaction-translator", surface: "terminal", component: "AssistantMessage", props: { text: "Hello.", isFirstOfReply: true } })
     await clock.advance(300)
     expect((await row.find({ type: "Text", text: /输出翻译失败/ }))?.text).toContain({ network: "TR_API_REQUEST", json: "TR_API_RESPONSE", content: "TR_API_RESPONSE", length: "TR_API_LENGTH", credentials: "TR_API_KEY" }[failure] ?? "")
     expect(await row.find({ text: /private/ })).toBe(undefined)
+    await row.press({ key: "copy-output-error" })
+    expect(JSON.parse(report).rejectedText).toBe(failure === "length" ? "还未译完" : undefined)
+    expect(JSON.parse(report).rejectedTextTruncated).toBe(failure === "length" ? true : undefined)
+    expect(report).not.toContain("private")
     await row.unmount()
   })
 }
@@ -125,6 +141,28 @@ test("compact input failures retain a reason and copy action", { options: { back
   expect(JSON.parse(report).exitCode).toBe(7)
   expect(report.includes("private")).toBe(false)
   expect(JSON.parse(report).sourceText).toBe(source)
+  expect(JSON.parse(report).rejectedText).toBe(undefined)
+  await band.unmount()
+})
+
+test("copying an input validation error includes the rejected translation beside the source", { options: { backend: "codex-cli" } }, async ($, on) => {
+  mock.clock(on)
+  on("config.list", () => ({ value: [] }))
+  const rejected = "请检查这个结果是否正确。"
+  on("process.run", () => ({ value: { exitCode: 0, stdout: rejected, stderr: "private diagnostics", isStdoutTruncated: false, isStderrTruncated: false } }))
+  on("ui.render", { component: "AbovePrompt" }, ($, e) => $.ui.resolve(e).Box({ children: [] }))
+  let report = ""
+  on("ui.copy", (_, e) => { report = e.text; return { value: { isCopied: true } } })
+  on("ui.toast", () => ({ value: undefined }))
+  const band = await $.ui.mount({ plugin: "interaction-translator", surface: "terminal", component: "AbovePrompt", props })
+  const source = "请检查结果并告诉我是否正确。"
+  const result = await $.prompt.submit({ text: source, origin: { kind: "composer" }, wait: false })
+  expect(result.drop).toContain("TR_INPUT_LANGUAGE")
+  expect(await band.find({ text: /请检查这个结果/ })).toBe(undefined)
+  await band.press({ key: "copy-translation-error" })
+  expect(JSON.parse(report).sourceText).toBe(source)
+  expect(JSON.parse(report).rejectedText).toBe(rejected)
+  expect(report).not.toContain("private diagnostics")
   await band.unmount()
 })
 
@@ -132,7 +170,10 @@ test("retry immediately removes its old report from both row and prompt band", {
   const clock = mock.clock(on)
   on("config.list", () => ({ value: [] }))
   let calls = 0
-  on("process.run", () => ({ value: { exitCode: ++calls === 1 ? 1 : 0, stdout: "你好。", stderr: "", isStdoutTruncated: false, isStderrTruncated: false } }))
+  on("process.run", () => {
+    const truncated = ++calls === 1
+    return { value: { exitCode: 0, stdout: truncated ? "还未译完" : "你好。", stderr: "", isStdoutTruncated: truncated, isStderrTruncated: false } }
+  })
   on("ui.render", { component: "AssistantMessage" }, ($, e) => $.ui.resolve(e).Markdown({ text: e.props.text }))
   on("ui.render", { component: "AbovePrompt" }, ($, e) => $.ui.resolve(e).Box({ children: [] }))
   let report = ""
@@ -144,12 +185,14 @@ test("retry immediately removes its old report from both row and prompt band", {
   expect(await band.find({ type: "Button", key: "copy-translation-error" })).toBeDefined()
   await band.press({ key: "copy-translation-error" })
   expect(JSON.parse(report).sourceText).toBe("Hello.")
+  expect(JSON.parse(report).rejectedText).toBe("还未译完")
+  expect(JSON.parse(report).rejectedTextTruncated).toBe(true)
   await row.press({ key: "retry-output-translation" })
   expect(await row.find({ type: "Button", key: "copy-output-error" })).toBe(undefined)
   expect(await band.find({ type: "Button", key: "copy-translation-error" })).toBe(undefined)
   await clock.advance(300)
   expect(await row.find({ type: "Markdown", text: "你好。" })).toBeDefined()
-  expect(await band.find({ text: /TR_CLI_EXIT/ })).toBe(undefined)
+  expect(await band.find({ text: /TR_CLI_TRUNCATED/ })).toBe(undefined)
   await row.unmount()
   await band.unmount()
 })

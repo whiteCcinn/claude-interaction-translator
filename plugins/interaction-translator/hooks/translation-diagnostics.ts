@@ -29,6 +29,18 @@ export type TranslationDiagnostic = {
   segmentUnresolvedIds?: number[]
 }
 
+export type RejectedTranslation = { text: string; truncated?: true }
+const MAX_REJECTED_TEXT_LENGTH = 64 * 1024
+
+// Keep the translation candidate separate from the diagnostic summary.
+export function rejectedTranslation(text: string | undefined, providerTruncated = false): RejectedTranslation | undefined {
+  if (!text?.trim()) return undefined
+  if (text.length > MAX_REJECTED_TEXT_LENGTH) {
+    return { text: text.slice(0, MAX_REJECTED_TEXT_LENGTH).replace(/[\uD800-\uDBFF]$/u, ""), truncated: true }
+  }
+  return providerTruncated ? { text, truncated: true } : { text }
+}
+
 // Construct reports field-by-field; never spread options or provider errors.
 export function createTranslationDiagnostic(options: PluginOptions, stage: TranslationDiagnostic["stage"], failure: TranslationFailure, elapsedMs?: number): TranslationDiagnostic {
   const backend = options.backend === "codex-cli" ? "codex-cli" : "api"
@@ -90,13 +102,13 @@ export async function diagnosticTime($: EngineInterface): Promise<number | undef
   } catch { return undefined }
 }
 
-export async function copyTranslationDiagnostic($: EngineInterface, surface: RenderSurface, report: TranslationDiagnostic, sourceText?: string): Promise<void> {
+export async function copyTranslationDiagnostic($: EngineInterface, surface: RenderSurface, report: TranslationDiagnostic, sourceText?: string, rejected?: RejectedTranslation): Promise<void> {
   let copied = false
-  const contents = sourceText === undefined ? report : { ...report, sourceText }
+  const contents = { ...report, sourceText, rejectedText: rejected?.text, rejectedTextTruncated: rejected?.truncated }
   try { copied = (await $.ui.copy({ surface, text: JSON.stringify(contents, null, 2) })).isCopied }
   catch { /* Clipboard details are neither user diagnostics nor translation errors. */ }
   try {
-    if (copied) $.ui.toast(sourceText === undefined ? "已复制翻译错误信息。" : "已复制翻译错误信息和原文。")
+    if (copied) $.ui.toast(rejected ? "已复制翻译错误信息、原文和错误译文。" : sourceText === undefined ? "已复制翻译错误信息。" : "已复制翻译错误信息和原文。")
     else $.ui.toast(`复制失败，请手动复制界面上的诊断摘要：${diagnosticSummary(report)}`)
   } catch { /* A missing notification surface must not affect retry or the original. */ }
 }

@@ -2,7 +2,7 @@ import type { EngineInterface, Timer } from "claude-code"
 import { LANGUAGES } from "./languages"
 import type { Language, SourceLanguage } from "./languages"
 import { withoutPasteDelimiters } from "./protected-text"
-import type { TranslationDiagnostic } from "./translation-diagnostics"
+import type { RejectedTranslation, TranslationDiagnostic } from "./translation-diagnostics"
 
 export type Feedback = {
   stage: "input" | "output"
@@ -14,6 +14,7 @@ export type Feedback = {
   detail: string
   diagnostic?: TranslationDiagnostic
   diagnosticSource?: string
+  diagnosticRejected?: RejectedTranslation
   deliveryUnconfirmed?: boolean
   signal: AbortSignal
   timer?: Timer
@@ -65,7 +66,7 @@ export async function startFeedback($: EngineInterface, state: FeedbackState, st
   return handle
 }
 
-export async function finishFeedback($: EngineInterface, state: FeedbackState, handle: Feedback | undefined, succeeded: boolean, detail?: string, diagnostic?: TranslationDiagnostic, diagnosticSource?: string) {
+export async function finishFeedback($: EngineInterface, state: FeedbackState, handle: Feedback | undefined, succeeded: boolean, detail?: string, diagnostic?: TranslationDiagnostic, diagnosticSource?: string, diagnosticRejected?: RejectedTranslation) {
   if (!handle) return
   handle.timer?.cancel()
   if (state.current !== handle) return handle.dispose()
@@ -81,6 +82,7 @@ export async function finishFeedback($: EngineInterface, state: FeedbackState, h
     ...(Number.isFinite(handle.elapsed) && handle.elapsed >= 0 ? { elapsedMs: Math.round(handle.elapsed * 1000) } : {}),
   } : undefined
   handle.diagnosticSource = handle.diagnostic ? diagnosticSource : undefined
+  handle.diagnosticRejected = handle.diagnostic ? diagnosticRejected : undefined
   if (detail !== undefined) {
     const preview = succeeded && handle.stage === "input" ? withoutPasteDelimiters(detail) : detail
     handle.detail = preview.replace(/\s+/g, " ").slice(0, 180)

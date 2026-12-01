@@ -5,8 +5,8 @@ import { protectText } from "./protected-text"
 import { protectedTextFormat, translateProtectedFields, translateProtectedText } from "./segmented-translation"
 import { translationFailureCode, translationFailureHint } from "./translation-errors"
 import type { TranslationFailure } from "./translation-errors"
-import { createTranslationDiagnostic, diagnosticTime } from "./translation-diagnostics"
-import type { TranslationDiagnostic } from "./translation-diagnostics"
+import { copyTranslationDiagnostic, createTranslationDiagnostic, diagnosticTime, rejectedTranslation } from "./translation-diagnostics"
+import type { RejectedTranslation, TranslationDiagnostic } from "./translation-diagnostics"
 import type { ConfigurationState } from "./configuration-runtime"
 import { clearFeedback, finishFeedback, startFeedback } from "./translation-feedback"
 import type { Feedback, FeedbackState } from "./translation-feedback"
@@ -35,6 +35,7 @@ export type DisplayEntry = {
   failure?: "queue"
   translationFailure?: TranslationFailure
   diagnostic?: TranslationDiagnostic
+  rejected?: { candidate: RejectedTranslation; bytes: number }
   feedbackHandle?: Feedback
   automaticFinal?: boolean
   requested?: boolean
@@ -91,8 +92,14 @@ export function manualDisplay(options: PluginOptions): boolean { return displayO
 export function finalDisplay(options: PluginOptions): boolean { return displayOnly(options) && options.output_trigger === "final" }
 export function displaySourceAllowed(text: string): boolean { return encoder.encode(text).byteLength <= MAX_DISPLAY_SOURCE_BYTES }
 
-export function displayDiagnosticSource(entry: DisplayEntry): string | undefined {
+function displayDiagnosticSource(entry: DisplayEntry): string | undefined {
   return entry.kind === "question" ? questionDiagnosticSource(entry.source) : entry.source
+}
+
+export function copyDisplayDiagnostic($: EngineInterface, state: DisplayState, entry: DisplayEntry, fallback?: TranslationDiagnostic) {
+  if (state.entries.get(entry.key) !== entry || entry.phase !== "error") return
+  const diagnostic = entry.diagnostic ?? fallback
+  if (diagnostic) return copyTranslationDiagnostic($, entry.surface, diagnostic, displayDiagnosticSource(entry), entry.rejected?.candidate)
 }
 
 export function displayCodeOnly(text: string): boolean {
@@ -256,6 +263,7 @@ export function scheduleDisplay($: EngineInterface, options: PluginOptions, conf
 
 export async function translateDisplay($: EngineInterface, options: PluginOptions, configuration: ConfigurationState, state: DisplayState, entry: DisplayEntry, source: Language, target: Language): Promise<void> {
   let feedback: Feedback | undefined
+  let rejected: RejectedTranslation | undefined
   const controller = entry.controller
   const startedAt = await diagnosticTime($)
   try {
@@ -273,6 +281,7 @@ export async function translateDisplay($: EngineInterface, options: PluginOption
     if (!result) { entry.phase = "error"; return }
     if ("drop" in result) {
       entry.translationFailure = result.failure
+      rejected = result.rejected
       if (result.partialText !== undefined && result.failure?.kind === "segments") {
         const text = entry.surface === "terminal" ? expandTerminalTableBreaks(result.partialText) : result.partialText
         const bytes = reserveDisplayText(state, entry, text)
@@ -287,11 +296,17 @@ export async function translateDisplay($: EngineInterface, options: PluginOption
     const translated = "texts" in result && question ? assembleQuestionFields(result.texts, question) : "text" in result ? result.text : undefined
     if (translated === undefined) {
       entry.translationFailure = { kind: "markers" }
+      if ("texts" in result) rejected = rejectedTranslation(JSON.stringify(result.texts))
       entry.phase = "error"
       return
     }
     const text = entry.kind === "assistant" && entry.surface === "terminal" ? expandTerminalTableBreaks(translated) : translated
-    if (reserveDisplayText(state, entry, text) === undefined) { entry.translationFailure = { kind: "capacity" }; entry.phase = "error"; return }
+    if (reserveDisplayText(state, entry, text) === undefined) {
+      entry.translationFailure = { kind: "capacity" }
+      rejected = rejectedTranslation(translated)
+      entry.phase = "error"
+      return
+    }
     entry.translated = text
     entry.phase = "ready"
   } catch {
@@ -299,6 +314,10 @@ export async function translateDisplay($: EngineInterface, options: PluginOption
   } finally {
     state.running.delete(entry)
     if (entry.phase === "error" && state.entries.get(entry.key) === entry && entry.controller === controller && !controller.signal.aborted) {
+      if (rejected) {
+        const bytes = reserveDisplayText(state, entry, rejected.text)
+        if (bytes !== undefined) entry.rejected = { candidate: rejected, bytes }
+      }
       const now = await diagnosticTime($)
       if (entry.phase === "error" && state.entries.get(entry.key) === entry && entry.controller === controller && !controller.signal.aborted) {
         entry.translationFailure ??= { kind: "unknown" }
@@ -309,7 +328,7 @@ export async function translateDisplay($: EngineInterface, options: PluginOption
     try {
       if (state.feedback) await finishFeedback($, state.feedback, feedback, entry.phase === "ready",
         entry.phase === "error" ? displayFailure(target, entry.translationFailure) : undefined,
-        entry.diagnostic, feedback && entry.diagnostic ? displayDiagnosticSource(entry) : undefined)
+        entry.diagnostic, feedback && entry.diagnostic ? displayDiagnosticSource(entry) : undefined, entry.rejected?.candidate)
     } catch {
       // A progress-card failure must not change a completed UI translation.
     }
@@ -352,6 +371,11 @@ export function requestDisplay($: EngineInterface, options: PluginOptions, confi
   if (state.feedback && state.feedback.current === entry.feedbackHandle && entry.feedbackHandle?.phase === "error") clearFeedback($, state.feedback)
   entry.feedbackHandle = undefined
   if (entry.phase === "error") entry.controller.abort()
+  if (entry.rejected) {
+    entry.bytes -= entry.rejected.bytes
+    state.bytes -= entry.rejected.bytes
+    entry.rejected = undefined
+  }
   if (state.pending.size >= MAX_DISPLAY_PENDING) {
     entry.phase = "error"
     entry.failure = "queue"

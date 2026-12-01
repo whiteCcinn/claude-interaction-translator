@@ -4,6 +4,8 @@ import { effectiveConfiguration } from "./configuration-runtime"
 import type { ConfigurationState } from "./configuration-runtime"
 import { translationFailureCode, translationFailureHint } from "./translation-errors"
 import type { TranslationFailure } from "./translation-errors"
+import { rejectedTranslation } from "./translation-diagnostics"
+import type { RejectedTranslation } from "./translation-diagnostics"
 
 const ENDPOINT = DEFAULT_API_URL
 const MODEL = DEFAULT_API_MODEL
@@ -54,7 +56,7 @@ async function readToken($: EngineInterface, options: PluginOptions, signal: Abo
   }
 }
 
-export type TranslationResult = { text: string } | { drop: string; hint?: string; failure?: TranslationFailure; partialText?: string }
+export type TranslationResult = { text: string } | { drop: string; hint?: string; failure?: TranslationFailure; partialText?: string; rejected?: RejectedTranslation }
 
 export function translationFailure(failure: TranslationFailure): Exclude<TranslationResult, { text: string }> {
   return { drop: `[${translationFailureCode(failure)}] ${translationFailureHint(failure, "en")} This prompt was not sent.`, hint: translationFailureHint(failure, "cn"), failure }
@@ -98,9 +100,8 @@ async function translateWithCodex($: EngineInterface, options: PluginOptions, pr
     if (result.exitCode !== 0) {
       return translationFailure({ kind: "codex-exit", code: result.exitCode })
     }
-    if (result.isStdoutTruncated || !result.stdout.trim()) {
-      return translationFailure({ kind: result.isStdoutTruncated ? "truncated" : "empty" })
-    }
+    if (result.isStdoutTruncated) return { ...translationFailure({ kind: "truncated" }), rejected: rejectedTranslation(result.stdout, true) }
+    if (!result.stdout.trim()) return translationFailure({ kind: "empty" })
     return { text: result.stdout.trim() }
   } catch {
     if (signal.aborted) return { drop: "Translation cancelled; this text was not forwarded." }
@@ -156,10 +157,10 @@ export async function requestTranslation($: EngineInterface, rawOptions: PluginO
     let payload: unknown
     try { payload = JSON.parse(response.text) }
     catch { return translationFailure({ kind: "api-response" }) }
-    if ((payload as { choices?: { finish_reason?: string }[] } | null)?.choices?.[0]?.finish_reason === "length") {
-      return translationFailure({ kind: "api-length" })
-    }
     const translated = translatedText(payload)
+    if ((payload as { choices?: { finish_reason?: string }[] } | null)?.choices?.[0]?.finish_reason === "length") {
+      return { ...translationFailure({ kind: "api-length" }), rejected: rejectedTranslation(translated, true) }
+    }
     return translated ? { text: translated } : translationFailure({ kind: "api-response" })
   } catch {
     if (signal.aborted) return { drop: "Translation cancelled; this text was not forwarded." }

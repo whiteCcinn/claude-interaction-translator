@@ -6,7 +6,7 @@ import { assembleProtectedBatch, hasEllipsis, hasTranslationStructure, minimumTr
 import type { ProtectedField, SegmentRejection, SegmentValidation } from "./protected-segments"
 import { requestTranslation, translationFailure } from "./translation-client"
 import type { CodexSegmentSchema, TranslationResult } from "./translation-client"
-import { diagnosticTime } from "./translation-diagnostics"
+import { diagnosticTime, rejectedTranslation } from "./translation-diagnostics"
 import { DEFAULT_CODEX_TIMEOUT_SECONDS } from "./configuration"
 
 const SEGMENT_INSTRUCTIONS = [
@@ -56,6 +56,7 @@ export async function translateProtectedFields($: EngineInterface, options: Plug
   let repairSchema: CodexSegmentSchema | undefined
   let repairAsText: number | undefined
   let repairEllipses: ReadonlySet<number> | undefined
+  let lastText: string | undefined
   const predicateExamples = direction?.target === "cn" ? CHINESE_PREDICATE_EXAMPLES : ""
   for (let attempt = 0; attempt < 3; attempt++) {
     if (signal.aborted) return { drop: "Translation cancelled; this text was not forwarded." }
@@ -83,6 +84,7 @@ export async function translateProtectedFields($: EngineInterface, options: Plug
     const result = await pending
     if ("drop" in result) return result
     if (signal.aborted) return { drop: "Translation cancelled; this text was not forwarded." }
+    lastText = result.text
     // The plain-text repair still passes through the same record validator.
     const response = singleSpan ? JSON.stringify([{ id: singleSpan.id, text: result.text }]) : result.text
     const parsed = parseSegmentResponse(response, plan, ids, repairEllipses)
@@ -139,7 +141,10 @@ export async function translateProtectedFields($: EngineInterface, options: Plug
     }
     for (const id of ids) values.delete(id)
   }
-  const failure = translationFailure({ kind: "segments", validation: { ...last, expected: plan.segments.length, observed: values.size, missing: ids.length, unresolvedIds: ids } })
+  const failure = {
+    ...translationFailure({ kind: "segments", validation: { ...last, expected: plan.segments.length, observed: values.size, missing: ids.length, unresolvedIds: ids } }),
+    rejected: rejectedTranslation(lastText),
+  }
   if (includePartial && fields.length === 1 && ids.length === 1 && values.size) {
     return { ...failure, partialText: assembleProtectedBatch(plan, values, true)?.[0] }
   }

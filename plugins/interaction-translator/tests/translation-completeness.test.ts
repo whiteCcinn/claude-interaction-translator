@@ -349,6 +349,10 @@ test("93 of 94 validated spans are viewable without replacing the default origin
   await row.press({ key: "copy-output-error" })
   expect(JSON.parse(report).sourceText).toBe(source)
   expect(JSON.parse(report).segmentUnresolvedIds).toEqual([93])
+  expect(JSON.parse(report).rejectedText).toBe("X")
+  await band.press({ key: "copy-selected-error" })
+  expect(JSON.parse(report).sourceText).toBe(source)
+  expect(JSON.parse(report).rejectedText).toBe("X")
   await band.press({ key: "toggle-selected-partial" })
   expect(await row.find({ type: "Markdown", text: source })).toBeDefined()
   expect(calls).toEqual([94, 1, 1])
@@ -387,23 +391,35 @@ for (const backend of ["api", "codex-cli"]) {
     on("config.list", () => ({ value: [] }))
     on("env.get", () => ({ value: "test-token" }))
     let calls = 0
+    let last = ""
     const corrupt = (input: string) => {
       calls++
       const rows = JSON.parse(input) as { id: number }[]
-      return JSON.stringify(rows.map(row => ({ id: row.id, text: row.id === 0 ? "工作主要集中在管理服务。" : "" })))
+      last = JSON.stringify(rows.map(row => ({ id: row.id, text: row.id === 0 ? "工作主要集中在管理服务。" : "" })))
+      return last
     }
     on("http.fetch", (_, e) => ({ value: { ok: true, status: 200, headers: {}, text: JSON.stringify({ choices: [{ message: { content: corrupt(JSON.parse(String(e.init?.body)).messages[1].content) } }] }) } }))
     on("process.run", (_, e) => ({ value: { exitCode: 0, stdout: corrupt(e.init?.stdin ?? ""), stderr: "", isStdoutTruncated: false, isStderrTruncated: false } }))
     on("ui.render", { component: "AssistantMessage" }, ($, e) => $.ui.resolve(e).Markdown({ text: e.props.text }))
+    on("ui.render", { component: "AbovePrompt" }, ($, e) => $.ui.resolve(e).Box({ children: [] }))
+    let report = ""
+    on("ui.copy", (_, e) => { report = e.text; return { value: { isCopied: true } } })
+    on("ui.toast", () => ({ value: undefined }))
     const row = await mountFreshDisplay($, { plugin: "interaction-translator", surface: "terminal", component: "AssistantMessage", props: { text: outline, isFirstOfReply: true } })
+    const band = await $.ui.mount({ plugin: "interaction-translator", surface: "terminal", component: "AbovePrompt", props: { hasSurvey: false, isCollapsed: false, isWorking: false, maxRows: 6, bodyColumns: 100, scroll: { offset: 0, bodyRows: 6 }, view: {} } })
     await clock.advance(300)
     expect(calls).toBe(2)
     expect(await row.find({ type: "Markdown", text: outline })).toBeDefined()
     expect(await row.find({ type: "Text", text: /TR_SEGMENT_INVALID/ })).toBeDefined()
     expect(await row.find({ type: "Button", key: "toggle-partial-output" })).toBe(undefined)
+    expect(report).toBe("")
+    await band.press({ key: "copy-translation-error" })
+    expect(JSON.parse(report).sourceText).toBe(outline)
+    expect(JSON.parse(report).rejectedText).toBe(last)
     await row.redraw({ text: outline, isFirstOfReply: true })
     await clock.advance(300)
     expect(calls).toBe(2)
+    await band.unmount()
     await row.unmount()
   })
 }
