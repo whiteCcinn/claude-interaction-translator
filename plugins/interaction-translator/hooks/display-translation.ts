@@ -41,7 +41,7 @@ export type DisplayEntry = {
   visible: boolean
   translated?: string
   partial?: PartialDisplay
-  showPartial?: boolean
+  showTranslation?: boolean
   controller: AbortController
 }
 type Scheduled = { timer?: Timer }
@@ -327,14 +327,28 @@ export function retryDisplay($: EngineInterface, options: PluginOptions, configu
   requestDisplay($, options, configuration, state, entry, source, target)
 }
 
-export function togglePartialDisplay($: EngineInterface, state: DisplayState, entry: DisplayEntry) {
-  if (state.entries.get(entry.key) !== entry || !entry.visible || entry.phase !== "error" || !entry.partial) return
-  entry.showPartial = !entry.showPartial
+export function canToggleDisplay(entry: DisplayEntry): boolean {
+  return entry.kind === "assistant" && (entry.phase === "ready"
+    ? entry.translated !== undefined && entry.translated !== entry.source
+    : entry.phase === "error" && entry.partial !== undefined)
+}
+
+export function showingDisplayTranslation(entry: DisplayEntry): boolean {
+  return entry.showTranslation ?? entry.phase === "ready"
+}
+
+export function toggleDisplayView($: EngineInterface, state: DisplayState, entry: DisplayEntry) {
+  if (state.entries.get(entry.key) !== entry || !entry.visible || !canToggleDisplay(entry)) return
+  entry.showTranslation = !showingDisplayTranslation(entry)
   $.ui.invalidate("ui.render")
 }
 
+export function canRequestDisplay(state: DisplayState, entry: DisplayEntry): boolean {
+  return (entry.phase === "idle" || entry.phase === "error") && (!state.activeSteps || entry.kind === "question")
+}
+
 export function requestDisplay($: EngineInterface, options: PluginOptions, configuration: ConfigurationState, state: DisplayState, entry: DisplayEntry, source: Language, target: Language, automaticFinal = false) {
-  if (state.entries.get(entry.key) !== entry || !entry.visible || (entry.phase !== "idle" && entry.phase !== "error") || (entry.kind === "assistant" && state.activeSteps)) return
+  if (state.entries.get(entry.key) !== entry || !entry.visible || !canRequestDisplay(state, entry)) return
   if (state.feedback && state.feedback.current === entry.feedbackHandle && entry.feedbackHandle?.phase === "error") clearFeedback($, state.feedback)
   entry.feedbackHandle = undefined
   if (entry.phase === "error") entry.controller.abort()
@@ -350,7 +364,7 @@ export function requestDisplay($: EngineInterface, options: PluginOptions, confi
     entry.bytes -= entry.partial.bytes
     state.bytes -= entry.partial.bytes
     entry.partial = undefined
-    entry.showPartial = undefined
+    entry.showTranslation = undefined
   }
   entry.controller = new AbortController()
   entry.automaticFinal = automaticFinal
@@ -370,29 +384,34 @@ export function cancelFinalDisplay(state: DisplayState) {
   }
 }
 
-export function manualDisplayTarget(state: DisplayState, surface: RenderSurface, partialOnly = false): DisplayEntry | undefined {
-  const choices = manualDisplayChoices(state, surface, partialOnly)
+export function manualDisplayTarget(state: DisplayState, surface: RenderSurface, comparisonsOnly = false): DisplayEntry | undefined {
+  const choices = manualDisplayChoices(state, surface, comparisonsOnly)
   return choices.find(entry => entry.kind === "question") ?? choices.find(entry => entry === state.manualAssistants.get(surface)) ?? choices.at(-1)
 }
 
-export function manualDisplayChoices(state: DisplayState, surface: RenderSurface, partialOnly = false): DisplayEntry[] {
-  return Array.from(state.entries.values()).filter(entry => entry.surface === surface && entry.visible && (entry.phase === "idle" || entry.phase === "error") && (!state.activeSteps || entry.kind === "question") && (!partialOnly || entry.partial !== undefined))
+export function manualDisplayChoices(state: DisplayState, surface: RenderSurface, comparisonsOnly = false): DisplayEntry[] {
+  return Array.from(state.entries.values()).filter(entry => entry.surface === surface && entry.visible &&
+    (canToggleDisplay(entry) || (!comparisonsOnly && canRequestDisplay(state, entry))))
 }
 
-export function selectManualDisplay($: EngineInterface, state: DisplayState, surface: RenderSurface, direction: number, partialOnly = false) {
-  const choices = manualDisplayChoices(state, surface, partialOnly).filter(entry => entry.kind === "assistant")
+export function selectManualDisplay($: EngineInterface, state: DisplayState, surface: RenderSurface, direction: number, comparisonsOnly = false) {
+  const choices = manualDisplayChoices(state, surface, comparisonsOnly).filter(entry => entry.kind === "assistant")
   if (!choices.length) return
-  const current = manualDisplayTarget(state, surface, partialOnly)
+  const current = manualDisplayTarget(state, surface, comparisonsOnly)
   const index = Math.max(0, choices.findIndex(entry => entry === current))
   const selected = choices[(index + direction + choices.length) % choices.length]
   if (selected) state.manualAssistants.set(surface, selected)
   $.ui.invalidate("ui.render")
 }
 
-export function partialDisplayLabel(target: Language, showing: boolean | undefined): string {
-  return showing ? {
+export function displayToggleLabel(target: Language, entry: DisplayEntry): string {
+  if (showingDisplayTranslation(entry)) return {
     cn: "查看原文", en: "View original", jp: "原文を表示", fr: "Voir le texte original",
-  }[target] : {
+  }[target]
+  if (entry.phase === "ready") return {
+    cn: "查看译文", en: "View translation", jp: "翻訳を表示", fr: "Voir la traduction",
+  }[target]
+  return {
     cn: "查看部分译文", en: "View partial translation", jp: "部分翻訳を表示", fr: "Voir la traduction partielle",
   }[target]
 }

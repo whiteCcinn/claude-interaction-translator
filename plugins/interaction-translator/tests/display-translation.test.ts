@@ -114,10 +114,16 @@ test("display-only translates a newly appended visible assistant row without rew
   await $.session.start({ cwd: "/tmp/display-translation", surface: "terminal", isInteractive: true })
   const props = { text: "Hello.", isFirstOfReply: true }
   const ui = await mountFreshDisplay($, { plugin: "interaction-translator", surface: "terminal", component: "AssistantMessage", props })
+  const band = await $.ui.mount({ plugin: "interaction-translator", surface: "terminal", component: "AbovePrompt", props: { hasSurvey: false, isCollapsed: false, isWorking: false, maxRows: 6, bodyColumns: 100, scroll: { offset: 0, bodyRows: 6 }, view: {} } })
   await clock.advance(500)
   expect((await ui.find({ type: "Markdown", text: "你好。" }))?.text).toBe("你好。")
+  await band.press({ key: "toggle-selected-output-view" })
+  expect(await ui.find({ type: "Markdown", text: props.text })).toBeDefined()
+  await ui.press({ key: "toggle-output-view" })
+  expect(await ui.find({ type: "Markdown", text: "你好。" })).toBeDefined()
   expect(props.text).toBe("Hello.")
   expect(calls).toBe(1)
+  await band.unmount()
   await ui.unmount()
 })
 

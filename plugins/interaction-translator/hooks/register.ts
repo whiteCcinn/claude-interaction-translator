@@ -12,7 +12,7 @@ import { protectedTextFormat, translateProtectedText } from "./segmented-transla
 import { translationFailureHint } from "./translation-errors"
 import type { TranslationFailure } from "./translation-errors"
 import { copyTranslationDiagnostic, createTranslationDiagnostic, diagnosticSummary } from "./translation-diagnostics"
-import { assistantDisplayAllowed, automaticQuestionDisplay, cancelFinalDisplay, clearDisplay, closeQuestionDisplay, createDisplayState, displayCodeOnly, displayDiagnosticSource, displayEntry, displayFailure, displayOnly, displayQueueFailure, displaySourceAllowed, finalDisplay, hideDisplay, incompleteCode, leaveDisplayViewport, manualDisplay, manualDisplayChoices, manualDisplayTarget, partialDisplayLabel, partialDisplayStatus, recordFreshResponse, requestDisplay, retryDisplay, scheduleDisplay, selectManualDisplay, togglePartialDisplay } from "./display-translation"
+import { assistantDisplayAllowed, automaticQuestionDisplay, cancelFinalDisplay, canRequestDisplay, canToggleDisplay, clearDisplay, closeQuestionDisplay, createDisplayState, displayCodeOnly, displayDiagnosticSource, displayEntry, displayFailure, displayOnly, displayQueueFailure, displaySourceAllowed, displayToggleLabel, finalDisplay, hideDisplay, incompleteCode, leaveDisplayViewport, manualDisplay, manualDisplayChoices, manualDisplayTarget, partialDisplayStatus, recordFreshResponse, requestDisplay, retryDisplay, scheduleDisplay, selectManualDisplay, showingDisplayTranslation, toggleDisplayView } from "./display-translation"
 import { parseQuestions, questionSource, questionTranslationLoading } from "./question-translation"
 import { clearPreparedInputs, discardPreparedInput, hasPendingPreparedInputs, prepareInput, submittedInputText, takePreparedInput } from "./input-history"
 import type { PreparedInput } from "../types"
@@ -274,10 +274,18 @@ export function register(on: On, options: PluginOptions) {
     if (entry && !display.activeSteps && takeFinalDisplay(finalOutput, options, e.surface, e.requestId, Boolean(e.props.isSummary)) && entry.phase === "idle") {
       requestDisplay($, options, configuration, display, entry, languages.reply, languages.output, true)
     }
-    if (entry?.phase === "ready" && entry.translated !== undefined) return next({ ...e, props: { ...e.props, text: entry.translated } })
+    const classic = e.surface === "terminal" && e.viewport?.isFullscreen === false
+    if (entry?.phase === "ready" && entry.translated !== undefined) {
+      const response = showingDisplayTranslation(entry) ? { ...e, props: { ...e.props, text: entry.translated } } : e
+      if (classic || !canToggleDisplay(entry)) return next(response)
+      const { Box, Button } = $.ui.resolve(e)
+      const toggle = Button({ key: "toggle-output-view", label: displayToggleLabel(languages.output, entry),
+        onPress: () => toggleDisplayView($, display, entry) })
+      return Box({ flexDirection: "column", children: [await next(response), toggle] })
+    }
     scheduleDisplay($, options, configuration, display, languages.reply, languages.output)
     if (entry?.phase === "idle") {
-      if (display.activeSteps || (e.surface === "terminal" && e.viewport?.isFullscreen === false)) return next(e)
+      if (display.activeSteps || classic) return next(e)
       const { Box, Button } = $.ui.resolve(e)
       return Box({ flexDirection: "column", children: [await next(e), Button({ key: "translate-output", label: "翻译 / Translate",
         onPress: () => requestDisplay($, options, configuration, display, entry, languages.reply, languages.output) })] })
@@ -289,14 +297,14 @@ export function register(on: On, options: PluginOptions) {
     const { Box, Text, Button } = $.ui.resolve(e)
     const failure = entry?.translationFailure ?? { kind: entry ? "unknown" : "capacity" } as const
     const diagnostic = entry?.diagnostic ?? createTranslationDiagnostic(options, "output", failure)
-    const partial = entry?.showPartial ? entry.partial : undefined
+    const partial = entry && showingDisplayTranslation(entry) ? entry.partial : undefined
     const children = partial ? [Text({ color: "yellow", children: [partialDisplayStatus(languages.output, partial)] }),
       await next({ ...e, props: { ...e.props, text: partial.text } })] : [await next(e),
       Text({ color: "red", children: [entry?.failure === "queue" ? displayQueueFailure(languages.output) : displayFailure(languages.output, failure)] })]
     children.push(Text({ dimColor: true, children: [diagnosticSummary(diagnostic)] }), Button({ key: "copy-output-error", label: "复制错误信息 / Copy error",
       onPress: () => copyTranslationDiagnostic($, e.surface, diagnostic, e.props.text) }))
-    if (entry?.partial) children.push(Button({ key: "toggle-partial-output", label: partialDisplayLabel(languages.output, entry.showPartial),
-      onPress: () => togglePartialDisplay($, display, entry) }))
+    if (entry?.partial) children.push(Button({ key: "toggle-partial-output", label: displayToggleLabel(languages.output, entry),
+      onPress: () => toggleDisplayView($, display, entry) }))
     if (entry?.phase === "error") {
       children.push(Button({
         key: "retry-output-translation", label: languages.output === "cn" ? "重试翻译" : "Retry translation",
@@ -312,20 +320,20 @@ export function register(on: On, options: PluginOptions) {
     const current = feedback.current
     if (e.props.hasSurvey) return next(e)
     const { Box, Text, Button } = $.ui.resolve(e)
-    const partialOnly = !manualDisplay(options)
-    const entry = manualDisplayTarget(display, e.surface, partialOnly)
+    const comparisonsOnly = !manualDisplay(options)
+    const entry = manualDisplayTarget(display, e.surface, comparisonsOnly)
     const copyingInput = current?.phase === "error" && current.stage === "input" && Boolean(current.diagnostic)
     const controls = entry ? Box({ flexDirection: "column", children: [
       ...(e.props.maxRows >= 3 ? [Text({ dimColor: true, wrap: "truncate-end", children: [(entry.kind === "question" ? parseQuestions(entry.source)?.[0]?.question ?? entry.source : entry.source).replace(/\s+/g, " ").slice(0, 100)] })] : []),
       Box({ children: [
-        ...(entry.kind === "assistant" && manualDisplayChoices(display, e.surface, partialOnly).filter(candidate => candidate.kind === "assistant").length > 1 ? [
-          Button({ key: "previous-output", label: "上一条", hotkey: "p", onPress: () => selectManualDisplay($, display, e.surface, -1, partialOnly) }),
-          Button({ key: "next-output", label: "下一条", hotkey: "n", onPress: () => selectManualDisplay($, display, e.surface, 1, partialOnly) }),
+        ...(entry.kind === "assistant" && manualDisplayChoices(display, e.surface, comparisonsOnly).filter(candidate => candidate.kind === "assistant").length > 1 ? [
+          Button({ key: "previous-output", label: "上一条", hotkey: "p", onPress: () => selectManualDisplay($, display, e.surface, -1, comparisonsOnly) }),
+          Button({ key: "next-output", label: "下一条", hotkey: "n", onPress: () => selectManualDisplay($, display, e.surface, 1, comparisonsOnly) }),
         ] : []),
-        Button({ key: "translate-output", label: entry.phase === "error" ? "重试翻译 / Retry" : entry.kind === "question" ? "翻译问题 / Translate" : "翻译回复 / Translate", hotkey: "t",
-          onPress: () => requestDisplay($, options, configuration, display, entry, languages.reply, languages.output) }),
-        ...(entry.partial ? [Button({ key: "toggle-selected-partial", label: partialDisplayLabel(languages.output, entry.showPartial), hotkey: "v",
-          onPress: () => togglePartialDisplay($, display, entry) })] : []),
+        ...(canRequestDisplay(display, entry) ? [Button({ key: "translate-output", label: entry.phase === "error" ? "重试翻译 / Retry" : entry.kind === "question" ? "翻译问题 / Translate" : "翻译回复 / Translate", hotkey: "t",
+          onPress: () => requestDisplay($, options, configuration, display, entry, languages.reply, languages.output) })] : []),
+        ...(canToggleDisplay(entry) ? [Button({ key: entry.phase === "ready" ? "toggle-selected-output-view" : "toggle-selected-partial", label: displayToggleLabel(languages.output, entry), hotkey: "v",
+          onPress: () => toggleDisplayView($, display, entry) })] : []),
         ...(entry.phase === "error" && entry.diagnostic && !copyingInput ? [Button({ key: "copy-selected-error", label: "复制错误信息 / Copy error", hotkey: "c",
           onPress: () => entry.diagnostic ? copyTranslationDiagnostic($, e.surface, entry.diagnostic, displayDiagnosticSource(entry)) : undefined })] : []),
       ] }),
