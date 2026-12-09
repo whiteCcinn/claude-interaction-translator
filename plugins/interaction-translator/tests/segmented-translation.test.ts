@@ -235,6 +235,77 @@ test("Codex retries a lone short span as plain text and validates it under the s
   }
 })
 
+test("Codex uses one constrained repair when a plain-text retry adds an interior ellipsis", async () => {
+  const lines = Array.from({ length: 27 }, (_, index) => `- Inspect \`entry_${index}\`.`)
+  const fragment = "returns true only for"
+  const left = "matchesKind(kind)"
+  const right = "chosen_kind"
+  const rejected = "仅在……时返回 true"
+  const valid = "只对以下值返回 true："
+  const source = [...lines.slice(0, 4), `- \`${left}\` ${fragment} \`${right}\`.`, ...lines.slice(4)].join("\n")
+
+  for (const finalText of [valid, rejected]) {
+    const sizes: number[] = []
+    let now = 0
+    const $ = engine(async (argv, init) => {
+      const input = init?.stdin ?? ""
+      const instructions = argv.find(argument => argument.startsWith("developer_instructions=")) ?? ""
+      expect(input + instructions).not.toContain(left)
+      expect(input + instructions).not.toContain(right)
+      let stdout: string
+      if (input === fragment) {
+        sizes.push(1)
+        expect(sizes.length).toBe(3)
+        expect(argv).not.toContain("--output-schema")
+        expect(instructions).toContain("ellipses absent from the source")
+        stdout = rejected
+      } else {
+        const rows = JSON.parse(input) as { id: number; text: string }[]
+        sizes.push(rows.length)
+        expect(rows.find(row => row.id === 4)?.text).toBe(fragment)
+        if (sizes.length > 1) expect(rows).toEqual([{ id: 4, field: "prose", text: fragment }])
+        if (sizes.length === 4) {
+          expect(argv).toContain("/tmp/scaffold-fixture/hooks/translation-segments-no-ellipsis.schema.json")
+          expect(init?.timeoutMs).toBe(93_000)
+          expect(instructions).toContain("Inline code will be restored immediately before these IDs: 4.")
+          expect(instructions).toContain("Inline code will be restored immediately after these IDs: 4.")
+          stdout = JSON.stringify({ segments: [{ id: 4, text: finalText }] })
+        } else {
+          stdout = JSON.stringify(rows.map(({ id }) => ({ id, text: id === 4 ? "仅在" : "检查" })))
+        }
+      }
+      if (sizes.length >= 3) expect(instructions).toContain("只对以下类型发出警告：")
+      now = [0, 19_000, 24_000, 27_000, 30_000][sizes.length] ?? now
+      return { exitCode: 0, stdout, stderr: "", isStdoutTruncated: false, isStderrTruncated: false }
+    }, async () => now)
+    const result = await translateProtectedText($, cli, {}, "Translate into Chinese.", protectText(source), 8192, new AbortController().signal, { source: "en", target: "cn" })
+    expect(sizes).toEqual([28, 1, 1, 1])
+    if (finalText === valid) {
+      expect(result).toEqual({ text: source.replaceAll("Inspect", "检查").replace(fragment, valid) })
+    } else {
+      if (!("failure" in result) || result.failure?.kind !== "segments") throw new Error("Expected segment rejection")
+      expect(result.failure.validation).toMatchObject({ expected: 28, observed: 27, missing: 1, unresolvedIds: [4], rejected: { ellipsis: 1 } })
+    }
+  }
+})
+
+test("Codex skips constrained repair after a plain-text retry of a source with an authored ellipsis", async () => {
+  const fragment = "waits ... then returns true only for"
+  const source = `\`matchesKind(kind)\` ${fragment} \`chosen_kind\`.`
+  let calls = 0
+  const $ = engine(async (argv, init) => {
+    calls++
+    expect(argv).not.toContain("--output-schema")
+    if (calls === 3) expect(init?.stdin).toBe(fragment)
+    const stdout = calls === 3 ? "等待……仅在……时返回 true" : '[{"id":0,"text":"等待"}]'
+    return { exitCode: 0, stdout, stderr: "", isStdoutTruncated: false, isStderrTruncated: false }
+  })
+  const result = await translateProtectedText($, cli, {}, "Translate into Chinese.", protectText(source), 8192, new AbortController().signal, { source: "en", target: "cn" })
+  expect(calls).toBe(3)
+  if (!("failure" in result) || result.failure?.kind !== "segments") throw new Error("Expected segment rejection")
+  expect(result.failure.validation.rejected).toEqual({ ellipsis: 1 })
+})
+
 test("short predicate repair keeps the meaning between two fixed inline values", async () => {
   const before = Array.from({ length: 18 }, (_, index) => `- Inspect \`fixture_${index}\`.`)
   const after = Array.from({ length: 7 }, (_, index) => `- Inspect \`result_${index}\`.`)
@@ -265,6 +336,40 @@ test("short predicate repair keeps the meaning between two fixed inline values",
   expect(result).toEqual({ text: [...before.map(line => line.replace("Inspect", "检查")),
     "`fixture_test`会间歇性失败，复现于 `fixture_branch` ，那里也失败过一次。", ...after.map(line => line.replace("Inspect", "检查"))].join("\n") })
 })
+
+for (const plainRepair of [false, true]) {
+  test(`short noun phrase before inline code is preserved by ${plainRepair ? "plain" : "structured"} repair`, async () => {
+    const fragment = "The message from the"
+    const lines = Array.from({ length: 19 }, (_, index) => `- Inspect \`entry_${index}\`.`)
+    const source = [`${fragment} \`fixture_session\` session is an old report.`, ...lines].join("\n")
+    const calls: number[] = []
+    const $ = engine(async (argv, init) => {
+      const input = init?.stdin ?? ""
+      const instructions = argv.find(arg => arg.startsWith("developer_instructions=")) ?? ""
+      expect(instructions + input).not.toContain("fixture_session")
+      const rows = input === fragment ? undefined : JSON.parse(input) as { id: number; text: string }[]
+      calls.push(rows?.length ?? 1)
+      if (calls.length === 1) expect(rows?.find(row => row.id === 0)?.text).toBe(fragment)
+      else {
+        expect(instructions).toContain("Preserve the complete noun phrase or predicate")
+        expect(instructions).toContain("这条消息来自")
+        if (rows) {
+          expect(rows).toEqual([{ id: 0, field: "prose", text: fragment }])
+          expect(instructions).toContain("Minimum letters or digits per short ID: ID 0: 3")
+        }
+      }
+      const prefix = calls.length === 1 || (calls.length === 2 && plainRepair) ? "来自" : "这条消息来自"
+      const stdout = rows
+        ? JSON.stringify(rows.map(({ id }) => ({ id, text: id === 0 ? prefix : id === 1 ? "会话，是一份旧报告。" : "检查" })))
+        : prefix
+      return { exitCode: 0, stdout, stderr: "", isStdoutTruncated: false, isStderrTruncated: false }
+    })
+    const result = await translateProtectedText($, cli, {}, translationPrompt("cn", "en", "response", "segments"),
+      protectText(source), 8192, new AbortController().signal, { source: "en", target: "cn" })
+    expect(calls).toEqual(plainRepair ? [21, 1, 1] : [21, 1])
+    expect(result).toEqual({ text: ["这条消息来自 `fixture_session` 会话，是一份旧报告。", ...lines.map(line => line.replace("Inspect", "检查"))].join("\n") })
+  })
+}
 
 test("the schema envelope still validates every ID and rejects extra top-level fields", () => {
   const plan = prepareProtectedBatch([{ protectedText: protectText("Read `/tmp/a` carefully."), field: "response" }])

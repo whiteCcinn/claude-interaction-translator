@@ -24,10 +24,12 @@ const CHINESE_PREDICATE_EXAMPLES = "\nFor Simplified Chinese predicates immediat
 const CHINESE_ELLIPSIS_EXAMPLES = "\nFor Simplified Chinese, recast ‘is missing, it returns’ between two code values as ‘缺失时返回’, and ‘and drop out of’ before a code value as ‘并不再计入’."
 const SINGLE_REPAIR_INSTRUCTIONS = [
   "Translate all of it and return only the complete translated fragment as plain text on one line. Preserve each action, actor, quantity and qualifier.",
-  "Code at the indicated positions will be restored locally. If the source ends with a verb that takes the following code as its object, recast the fragment so that object can still directly follow the translated verb. Do not add placeholders or Markdown.",
+  "Code at the indicated positions will be restored locally. If the source ends with a verb that takes the following code as its object, recast the fragment so that object can still directly follow the translated verb. Do not add placeholders, ellipses absent from the source, or Markdown.",
 ].join("\n")
 const CHINESE_SINGLE_REPAIR_EXAMPLE = "\nFor example, before protected code, translate ‘checks the record before returning’ as ‘先检查记录，再返回’ so the returned value can follow directly."
+const CHINESE_LEADING_INLINE_EXAMPLE = "For example, before a fixed value, translate ‘The message from the’ as ‘这条消息来自’. Keep the noun ‘消息’ and the relationship ‘来自’ in this span."
 const CHINESE_INLINE_PREDICATE_EXAMPLE = "For example, between two fixed values, translate ‘, is flaky on’ as ‘会间歇性失败，复现于’. The first value is what fails intermittently; the second follows ‘复现于’."
+const CHINESE_INLINE_CONDITION_EXAMPLE = "When the following fixed value gives a condition, state the result and introduce that value last. For example, translate ‘returns a warning only for’ as ‘只对以下类型发出警告：’."
 
 const REPAIR_GUIDANCE: Record<Exclude<SegmentRejection, "responseShape" | "unknownId">, string> = {
   textType: "return the translation as a JSON string",
@@ -60,7 +62,7 @@ export async function translateProtectedFields($: EngineInterface, options: Plug
   let repairEllipses: ReadonlySet<number> | undefined
   let lastText: string | undefined
   const predicateExamples = direction?.target === "cn" ? CHINESE_PREDICATE_EXAMPLES : ""
-  const attemptLimit = singleRequest ? 1 : 3
+  const attemptLimit = singleRequest ? 1 : 4
   for (let attempt = 0; attempt < attemptLimit; attempt++) {
     if (signal.aborted) return { drop: "Translation cancelled; this text was not forwarded." }
     let remainingMs = singleRequest?.remainingMs
@@ -97,18 +99,21 @@ export async function translateProtectedFields($: EngineInterface, options: Plug
     const texts = assembleProtectedBatch(plan, values)
     if (texts) return { texts }
     if (attempt + 1 === attemptLimit) break
-    if (attempt === 1) {
-      if (options.backend !== "codex-cli") break
+    if (attempt > 0) {
+      // A fourth request is only for an ellipsis introduced by plain-text repair.
+      if (options.backend !== "codex-cli" || (attempt > 1 && !singleSpan)) break
       const [onlyId] = ids
-      if (ids.length === 1 && onlyId !== undefined && parsed.issues.get(onlyId) === "short") {
+      if (!singleSpan && ids.length === 1 && onlyId !== undefined && parsed.issues.get(onlyId) === "short") {
         repairAsText = onlyId
         repairSchema = undefined
       } else if (ids.every(id => {
         // A source ellipsis must stay available to the translator.
         const source = plan.segments[id]
         return source !== undefined && parsed.issues.get(id) === "ellipsis" && !hasEllipsis(source.text)
-      })) repairSchema = "no-ellipsis"
-      else break
+      })) {
+        repairAsText = undefined
+        repairSchema = "no-ellipsis"
+      } else break
     }
     if (attempt === 0 && options.backend === "codex-cli" && last.rejected?.responseShape === 1) {
       repairSchema = "standard"
@@ -124,17 +129,29 @@ export async function translateProtectedFields($: EngineInterface, options: Plug
         `${group.length === 1 ? "ID" : "IDs"} ${group.join(", ")}: ${REPAIR_GUIDANCE[issue]}.`)
       const ellipsisIds = byReason.get("ellipsis") ?? []
       const shortIds = byReason.get("short") ?? []
+      if (shortIds.length && repairAsText === undefined) {
+        const minimums = shortIds.flatMap(id => {
+          const span = plan.segments[id]
+          return span ? [`ID ${id}: ${minimumTranslatedProseLength(span.text)}`] : []
+        })
+        corrections.push(`Minimum letters or digits per short ID: ${minimums.join(", ")}. Punctuation does not count.`)
+      }
       if (ellipsisIds.length) repairEllipses = new Set(ellipsisIds)
       const anchored = [...ellipsisIds, ...shortIds]
       const before = anchored.filter(id => plan.segments[id]?.inlineBefore)
       const after = anchored.filter(id => plan.segments[id]?.inlineAfter)
       if (before.length) corrections.push(`Inline code will be restored immediately before these IDs: ${before.join(", ")}.`)
       if (after.length) corrections.push(`Inline code will be restored immediately after these IDs: ${after.join(", ")}.`)
-      const between = shortIds.filter(id => plan.segments[id]?.inlineBefore && plan.segments[id]?.inlineAfter)
+      const leading = shortIds.filter(id => plan.segments[id]?.inlineAfter && !plan.segments[id]?.inlineBefore)
+      if (leading.length) {
+        corrections.push(`Short IDs ending before fixed inline code: ${leading.join(", ")}. Preserve the complete noun phrase or predicate, including the main noun or action and its relationship to the following value. If the usual word order would move the value, rephrase the fragment so the preserved value can follow directly.`)
+        if (direction?.source === "en" && direction.target === "cn") corrections.push(CHINESE_LEADING_INLINE_EXAMPLE)
+      }
+      const between = anchored.filter(id => plan.segments[id]?.inlineBefore && plan.segments[id]?.inlineAfter)
       if (between.length) {
         const subject = between.length === 1 ? `ID ${between[0]} is` : `IDs ${between.join(", ")} are`
         corrections.push(`${subject} between two fixed inline code values. Preserve the complete predicate or relationship, including its action or property. If natural word order would move a fixed value, state the predicate first and use a phrase that introduces the following value. Do not return just a preposition or punctuation when the source says more.`)
-        if (direction?.source === "en" && direction.target === "cn") corrections.push(CHINESE_INLINE_PREDICATE_EXAMPLE)
+        if (direction?.source === "en" && direction.target === "cn") corrections.push(CHINESE_INLINE_PREDICATE_EXAMPLE, CHINESE_INLINE_CONDITION_EXAMPLE)
       }
       repairGuidance = "\nCorrect these validation errors in this request:\n" + corrections.join("\n")
       if (repairSchema === "no-ellipsis") {
