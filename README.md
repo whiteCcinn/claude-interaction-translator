@@ -256,6 +256,7 @@ claude --plugin-dir ./plugins/interaction-translator
 | 现象 | 处理 |
 | --- | --- |
 | Claude 中找不到 Codex | 检查启动环境的 `PATH`，或在 Codex executable 的手动值中填写绝对路径 |
+| 删除临时 worktree 后出现 `TR_CLI_PROCESS` | 从仍存在的仓库目录恢复 Claude 会话。插件检测到会话目录已删除时，会对 PATH 中的命令或绝对可执行路径从插件目录重试启动 |
 | 翻译耗时较长 | 检查 CLI 继承的模型和推理等级；可指定翻译专用模型及 `low / medium`，再比较耗时 |
 | Codex 翻译等待超时 | 将 `codex_timeout_seconds` 从默认 `120` 调高为 `300` 或 `600`，保存后重新加载；上限 600 秒 |
 | 配置变化没有体现 | 确认使用正确的完整插件 ID，保存后重新加载或重启 Claude |

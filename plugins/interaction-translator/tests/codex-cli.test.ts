@@ -1,5 +1,7 @@
 import { expect, mock, test } from "claude-code/testing"
+import type { EngineInterface } from "claude-code"
 import { segmentResponse } from "./segmented-fixtures"
+import { requestTranslation } from "../hooks/translation-client"
 
 const cli = { backend: "codex-cli" }
 
@@ -77,6 +79,49 @@ test("stops when Codex cannot start or times out", { options: cli }, async ($, o
   expect(result.drop).toContain("Codex CLI")
   expect(result.drop?.includes("private process error")).toBe(false)
 })
+
+for (const { name, executable, cwdExists, launchCode, recovered } of [
+  { name: "recovers after the session directory is removed", executable: "codex", cwdExists: false, launchCode: "ENOENT", recovered: true },
+  { name: "recovers an absolute executable after the session directory is removed", executable: "/bin/codex", cwdExists: false, launchCode: "ENOENT", recovered: true },
+  { name: "does not retry a missing executable from an existing session directory", executable: "codex", cwdExists: true, launchCode: "ENOENT", recovered: false },
+  { name: "does not reinterpret a relative executable from another directory", executable: "./codex", cwdExists: false, launchCode: "ENOENT", recovered: false },
+  { name: "does not retry other process failures after a directory is removed", executable: "codex", cwdExists: false, launchCode: "EACCES", recovered: false },
+]) {
+  test(`Codex ${name}`, async () => {
+    const root = "/tmp/fixture/plugin"
+    const cwd = "/tmp/fixture/worktree"
+    let now = 0
+    const calls: Parameters<EngineInterface["process"]["run"]>[] = []
+    const $ = {
+      plugin: { name: "interaction-translator", root },
+      config: { list: async () => [] },
+      clock: { now: async () => now },
+      session: { cwd: async () => cwd },
+      fs: { exists: async (path: string) => { expect(path).toBe(cwd); return cwdExists } },
+      process: { run: async (...args: Parameters<EngineInterface["process"]["run"]>) => {
+        calls.push(args)
+        if (calls.length === 1) {
+          now += 13
+          throw new Error(`interaction-translator: $.process.run(${executable}) failed to start: ${launchCode}: private launch detail`)
+        }
+        return { exitCode: 0, stdout: "你好。", stderr: "", isStdoutTruncated: false, isStderrTruncated: false }
+      } },
+    } as unknown as EngineInterface
+    const result = await requestTranslation($, { ...cli, codex_path_selection: "手动输入", codex_path: executable, codex_timeout_seconds: 300 }, {},
+      "Translate into Chinese.", "Hello.", 2048, new AbortController().signal)
+    const first = calls[0]
+    expect(first?.[0][0]).toBe(executable)
+    expect(first?.[1]).toEqual({ stdin: "Hello.", timeoutMs: 300_000 })
+    expect(calls.length).toBe(recovered ? 2 : 1)
+    if (recovered) {
+      expect(calls[1]).toEqual([first?.[0], { stdin: "Hello.", timeoutMs: 299_987, cwd: root }])
+      expect(result).toEqual({ text: "你好。" })
+    } else {
+      expect("drop" in result && result.drop).toContain("TR_CLI_PROCESS")
+      expect(JSON.stringify(result)).not.toContain("private launch detail")
+    }
+  })
+}
 
 for (const output of ["", "   "]) {
   test(`rejects empty Codex stdout ${JSON.stringify(output)}`, { options: cli }, async ($, on) => {

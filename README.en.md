@@ -254,6 +254,7 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for development checks and CI troubleshoo
 | Symptom | Action |
 | --- | --- |
 | Claude cannot find Codex | Check the launch environment's `PATH`, or enter an absolute executable path in the manual-value field |
+| `TR_CLI_PROCESS` after removing a temporary worktree | Resume Claude from an existing repository directory. When the plugin detects a deleted session directory, it retries the launch from its own directory for a command on `PATH` or an absolute executable path |
 | Translation is slow | Inspect the inherited CLI model and reasoning level; choose a translation model and `low / medium`, then compare timings |
 | A configuration change has no effect | Verify the complete plugin ID, save, and reload or restart Claude |
 | Text is translated twice | Check for simultaneous installed and `--plugin-dir` development copies |

@@ -1,4 +1,4 @@
-import type { EngineInterface, PluginOptions } from "claude-code"
+import type { EngineInterface, PluginOptions, ProcessRunResult } from "claude-code"
 import { DEFAULT_API_MODEL, DEFAULT_API_URL, DEFAULT_CODEX_TIMEOUT_SECONDS } from "./configuration"
 import { effectiveConfiguration } from "./configuration-runtime"
 import type { ConfigurationState } from "./configuration-runtime"
@@ -69,6 +69,13 @@ const segmentSchemaFiles = {
 export type CodexSegmentSchema = keyof typeof segmentSchemaFiles
 type CodexRequestOptions = { remainingMs?: number; segmentSchema?: CodexSegmentSchema }
 
+function canRetryCodexLaunch(error: unknown, executable: string): boolean {
+  // Moving the child would reinterpret an executable specified relative to its original cwd.
+  if (/[/\\:]/.test(executable) && !/^(?:\/|\\\\|[a-z]:[/\\])/i.test(executable)) return false
+  return typeof error === "object" && error !== null && "message" in error && typeof error.message === "string"
+    && error.message.includes(`$.process.run(${executable}) failed to start: ENOENT:`)
+}
+
 async function translateWithCodex($: EngineInterface, options: PluginOptions, prompt: string, text: string, signal: AbortSignal, { remainingMs, segmentSchema }: CodexRequestOptions): Promise<TranslationResult> {
   const timeoutSeconds = typeof options.codex_timeout_seconds === "number" ? options.codex_timeout_seconds : DEFAULT_CODEX_TIMEOUT_SECONDS
   const timeoutMs = Math.min(timeoutSeconds * 1000, typeof remainingMs === "number" && Number.isFinite(remainingMs) && remainingMs > 0 ? remainingMs : Infinity)
@@ -83,7 +90,7 @@ async function translateWithCodex($: EngineInterface, options: PluginOptions, pr
     try { startedAt = await $.clock.now() }
     catch { /* Timing diagnostics must not prevent translation. */ }
     if (signal.aborted) return { drop: "Translation cancelled; this text was not forwarded." }
-    const result = await $.process.run([
+    const argv = [
       executable, "exec", "--ephemeral", "--skip-git-repo-check",
       "--sandbox", "read-only", "--color", "never",
       ...(segmentSchema ? ["--output-schema", `${$.plugin.root}/hooks/${segmentSchemaFiles[segmentSchema]}`] : []),
@@ -95,7 +102,19 @@ async function translateWithCodex($: EngineInterface, options: PluginOptions, pr
       ...(fastMode === "on" ? ["-c", 'service_tier="fast"', "-c", "features.fast_mode=true"]
         : fastMode === "off" ? ["-c", 'service_tier="default"', "-c", "features.fast_mode=false"] : []),
       "-",
-    ], { stdin: text, timeoutMs })
+    ]
+    let result: ProcessRunResult
+    try {
+      result = await $.process.run(argv, { stdin: text, timeoutMs })
+    } catch (error) {
+      if (signal.aborted || startedAt === undefined || !canRetryCodexLaunch(error, executable)) throw error
+      // ENOENT also covers a missing executable. Only change the working directory
+      // when the host confirms that the session directory itself has disappeared.
+      if (await $.fs.exists(await $.session.cwd())) throw error
+      const remaining = Math.min(timeoutMs, Math.floor(timeoutMs - (await $.clock.now() - startedAt)))
+      if (signal.aborted || remaining <= 0) throw error
+      result = await $.process.run(argv, { stdin: text, timeoutMs: remaining, cwd: $.plugin.root })
+    }
     if (signal.aborted) return { drop: "Translation cancelled; this text was not forwarded." }
     if (result.exitCode !== 0) {
       return translationFailure({ kind: "codex-exit", code: result.exitCode })
