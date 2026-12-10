@@ -4,7 +4,7 @@ import type { TranslationDirection } from "./languages"
 
 type ProtectedText = ReturnType<typeof protectText>
 export type ProtectedField = { protectedText: ProtectedText; field: string }
-type Piece = string | { id: number; leading: string; trailing: string }
+type Piece = string | { id: number; leading: string; trailing: string; translatedLeading?: string }
 type Segment = { id: number; field: string; text: string; inlineBefore: boolean; inlineAfter: boolean; allowEnumerationComma: boolean }
 export type ProtectedBatch = { fields: { pieces: Piece[] }[]; segments: Segment[]; prefixes: string[] }
 export const SEGMENT_REJECTION_REASONS = ["responseShape", "unknownId", "textType", "empty", "short", "structure", "control", "placeholder", "ellipsis"] as const
@@ -26,7 +26,8 @@ const inlineCode = /^`[^`\r\n]+`$/
 const strandedArticle = /^([ \t]*(?:[.!?][ \t]+)?)the[ \t]+$/i
 // A prefix can contain consecutive markers, such as a quote followed by a
 // list marker or a heading followed by a section number.
-const spanPrefix = /^[ \t]*(?:(?:#{1,6}|[-+*]|\d+[.)])[ \t]+|>[ \t]*)+/
+// Han or kana can start a list item without a space, as in "1.检查".
+const spanPrefix = /^[ \t]*(?:(?:#{1,6}|[-+*])[ \t]+|>[ \t]*|\d+[.)](?:[ \t]+|(?=[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}])))+/u
 
 export function hasEllipsis(text: string): boolean { return text.match(ellipsisPattern) !== null }
 
@@ -71,6 +72,7 @@ function removeInlineEllipses(segment: Segment, value: string): string {
 export function prepareProtectedBatch(fields: readonly ProtectedField[], direction?: TranslationDirection): ProtectedBatch | undefined {
   const plan: ProtectedBatch = { fields: [], segments: [], prefixes: [] }
   const englishToCjk = direction?.source === "en" && (direction.target === "cn" || direction.target === "jp")
+  const latinTarget = direction?.target === "en" || direction?.target === "fr"
   for (const source of fields) {
     const p = source.protectedText
     if (!p.prefix) return undefined
@@ -128,7 +130,8 @@ export function prepareProtectedBatch(fields: readonly ProtectedField[], directi
           plan.segments.push({
             id, field: source.field, text, inlineBefore: before, inlineAfter: after, allowEnumerationComma,
           })
-          pieces.push({ id, leading, trailing })
+          const translatedLeading = latinTarget && prefix && /\d[.)]$/.test(prefix) ? " " : undefined
+          pieces.push({ id, leading, trailing, translatedLeading })
           return true
         }
         for (const token of raw.matchAll(structurePattern())) {
@@ -225,7 +228,9 @@ export function assembleProtectedBatch(plan: ProtectedBatch, values: ReadonlyMap
   const missing = unresolved.length ? new Set(unresolved) : undefined
   return plan.fields.map(field => field.pieces.map(piece => {
     if (typeof piece === "string") return piece
-    const text = (missing?.has(piece.id) ? plan.segments[piece.id]?.text : values.get(piece.id)) ?? ""
-    return piece.leading + text + piece.trailing
+    const useSource = missing?.has(piece.id)
+    const text = (useSource ? plan.segments[piece.id]?.text : values.get(piece.id)) ?? ""
+    const leading = useSource ? piece.leading : (piece.translatedLeading ?? piece.leading)
+    return leading + text + piece.trailing
   }).join(""))
 }

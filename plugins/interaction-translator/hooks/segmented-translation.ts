@@ -34,7 +34,7 @@ const CHINESE_INLINE_CONDITION_EXAMPLE = "When the following fixed value gives a
 const REPAIR_GUIDANCE: Record<Exclude<SegmentRejection, "responseShape" | "unknownId">, string> = {
   textType: "return the translation as a JSON string",
   empty: "return a nonempty translation of all the source prose",
-  short: "translate the complete source without abbreviating or summarizing it",
+  short: "translate every clause of the source and preserve actions, negations, alternatives, qualifiers, and conditions",
   structure: "return plain text on one line without Markdown or table delimiters",
   control: "remove control characters",
   placeholder: "translate only the source prose and omit placeholders",
@@ -102,10 +102,9 @@ export async function translateProtectedFields($: EngineInterface, options: Plug
     if (attempt > 0) {
       // A fourth request is only for an ellipsis introduced by plain-text repair.
       if (options.backend !== "codex-cli" || (attempt > 1 && !singleSpan)) break
-      const [onlyId] = ids
-      if (!singleSpan && ids.length === 1 && onlyId !== undefined && parsed.issues.get(onlyId) === "short") {
-        repairAsText = onlyId
-        repairSchema = undefined
+      if (!singleSpan && ids.every(id => parsed.issues.get(id) === "short")) {
+        repairAsText = ids.length === 1 ? ids[0] : undefined
+        repairSchema = repairAsText === undefined ? "standard" : undefined
       } else if (ids.every(id => {
         // A source ellipsis must stay available to the translator.
         const source = plan.segments[id]

@@ -63,6 +63,29 @@ test("native pasted content tags stay byte-for-byte intact while only their pros
   expect(stored.message?.content).toEqual([{ type: "text", text: translated }])
 })
 
+test("Codex keeps compact CJK list numbers local when handing off a translated composer prompt", { options: { ...cli, language: "en" } }, async ($, on) => {
+  on("config.list", () => ({ value: [] }))
+  mock.clock(on)
+  on("ui.invalidate", () => ({ value: undefined }))
+  const source = "1.在测试服务中检查 Primary/Secondary。之前有写入吗？\n\n2. 是否给链接添加 `https://` 前缀？"
+  const translated = "1. In the test service, check Primary/Secondary. Did anything write to it before?\n\n2. Do links get the `https://` prefix?"
+  const prose = ["In the test service, check Primary", ". Did anything write to it before?", "Do links get the", "prefix?"]
+  const requests: string[][] = []
+  on("process.run", (_, e) => {
+    const rows = JSON.parse(e.init?.stdin ?? "") as { id: number; text: string }[]
+    requests.push(rows.map(row => row.text))
+    const stdout = JSON.stringify(rows.map(({ id, text }) => ({ id, text: text.startsWith("1.") ? `1. ${prose[id]}` : prose[id] })))
+    return { value: { exitCode: 0, stdout, stderr: "", isStdoutTruncated: false, isStderrTruncated: false } }
+  })
+  on("prompt.submit", (_, e) => ({ text: e.text, context: e.context, origin: e.origin }))
+  const result = await $.prompt.submit({ text: source, origin: { kind: "composer" }, wait: false })
+  expect(result.drop).toBe(undefined)
+  expect(requests).toEqual([["在测试服务中检查 Primary", "。之前有写入吗？", "是否给链接添加", "前缀？"]])
+  expect(result.text).toBe(source)
+  const row = await $.session.append({ door: "prompt", origin: { kind: "composer" }, uuid: "compact-list", message: { type: "user", content: [{ type: "text", text: source }] } })
+  expect(row.message?.content).toEqual([{ type: "text", text: translated }])
+})
+
 test("stops on a nonzero Codex exit without using stderr or falling back to API", { options: cli }, async ($, on) => {
   on("config.list", () => ({ value: [] }))
   on("process.run", () => ({ value: { exitCode: 1, stdout: "partial translation", stderr: "private diagnostics", isStdoutTruncated: false, isStderrTruncated: false } }))

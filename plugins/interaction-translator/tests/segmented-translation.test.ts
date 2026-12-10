@@ -145,6 +145,72 @@ test("a malformed Codex response switches its sole repair to a schema and preser
   expect(calls).toBe(2)
 })
 
+test("Codex makes one focused repair for two short fragments in a 90-span schema response", async () => {
+  const readiness = ". Don't mark the worker ready, or don't start it, until the ABC"
+  const logging = "use a fixed message without a stack trace in"
+  const lines = Array.from({ length: 85 }, (_, index) => `- Inspect \`entry_${index}\`.`)
+  const source = [...lines.slice(0, 70), `- Record each result in \`scratch_counter\`${readiness}/DEF checks pass.`,
+    ...lines.slice(70, 75), `- ${logging} \`emit_result\` and record it once.`, ...lines.slice(75)].join("\n")
+  const short = new Map([[71, "。在 ABC"], [78, "在"]])
+  const readinessTranslation = "。标记工作进程就绪或启动它的前提是 ABC"
+  const loggingTranslation = "使用不带堆栈跟踪的固定消息，位置在"
+  const repaired = new Map([[71, readinessTranslation], [78, loggingTranslation]])
+  const accepted = new Map([[70, "分别记录每项结果，位置为"], [72, "检查通过。"], [79, "，并记录一次。"]])
+  for (const final of [repaired, short]) {
+    let now = 0
+    const sizes: number[] = []
+    const $ = engine(async (argv, init) => {
+      const input = init?.stdin ?? ""
+      const rows = JSON.parse(input) as { id: number; field: string; text: string }[]
+      sizes.push(rows.length)
+      if (sizes.length === 1) {
+        now = 39_000
+        return { exitCode: 0, stdout: "Unreadable batch.", stderr: "", isStdoutTruncated: false, isStderrTruncated: false }
+      }
+      expect(argv).toContain("/tmp/scaffold-fixture/hooks/translation-segments.schema.json")
+      const instructions = argv.find(value => value.startsWith("developer_instructions=")) ?? ""
+      if (sizes.length === 2) now = 74_808
+      else {
+        expect(init?.timeoutMs).toBe(225_192)
+        expect(rows).toEqual([{ id: 71, field: "prose", text: readiness }, { id: 78, field: "prose", text: logging }])
+        expect(instructions).toContain("ID 71: 6, ID 78: 5")
+        expect(instructions).toContain("negations, alternatives, qualifiers, and conditions")
+        expect(instructions + input).not.toContain("scratch_counter")
+        expect(instructions + input).not.toContain("/DEF")
+        expect(instructions + input).not.toContain("emit_result")
+        expect(instructions + input).not.toContain("分别记录每项结果")
+      }
+      const candidates = sizes.length === 2 ? short : final
+      const stdout = JSON.stringify({ segments: rows.map(({ id }) => ({ id, text: candidates.get(id) ?? accepted.get(id) ?? "检查" })) })
+      return { exitCode: 0, stdout, stderr: "", isStdoutTruncated: false, isStderrTruncated: false }
+    }, async () => now)
+    const result = await translateProtectedText($, { ...cli, codex_timeout_seconds: 300 }, {}, "Translate into Chinese.",
+      protectText(source), 8192, new AbortController().signal, { source: "en", target: "cn" })
+    expect(sizes).toEqual([90, 90, 2])
+    if (final === repaired) {
+      expect(result).toEqual({ text: source.replaceAll("Inspect", "检查")
+        .replace("Record each result in", "分别记录每项结果，位置为").replace(readiness, readinessTranslation)
+        .replace("checks pass.", "检查通过。").replace(logging, loggingTranslation).replace("and record it once.", "，并记录一次。") })
+    } else {
+      if (!("failure" in result) || result.failure?.kind !== "segments") throw new Error("Expected segment rejection")
+      expect(result.failure.validation).toMatchObject({ expected: 90, observed: 88, missing: 2, unresolvedIds: [71, 78], rejected: { short: 2 } })
+    }
+  }
+})
+
+test("Codex skips focused short repair when another remaining fragment is missing", async () => {
+  let calls = 0
+  const $ = engine(async () => {
+    calls++
+    return { exitCode: 0, stdout: '[{"id":0,"text":"在"}]', stderr: "", isStdoutTruncated: false, isStderrTruncated: false }
+  })
+  const result = await translateProtectedText($, cli, {}, "Translate into Chinese.",
+    protectText("Use a fixed message without a stack trace in `emit_result` and record it once."), 8192, new AbortController().signal)
+  expect(calls).toBe(2)
+  if (!("failure" in result) || result.failure?.kind !== "segments") throw new Error("Expected segment rejection")
+  expect(result.failure.validation).toMatchObject({ missing: 2, unresolvedIds: [0, 1], rejected: { short: 1 } })
+})
+
 test("Codex recovers four persistent interior ellipses in a 62-span output", async () => {
   const lines = Array.from({ length: 57 }, (_, index) => `- Check \`item_${index}\`.`)
   const source = [...lines, "- Wait ... then check `summary`.",

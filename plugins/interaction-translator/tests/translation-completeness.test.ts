@@ -1,6 +1,7 @@
 import { expect, mock, test } from "claude-code/testing"
 import { protectText } from "../hooks/protected-text"
 import { assembleProtectedBatch, parseSegmentResponse, prepareProtectedBatch, segmentRequest } from "../hooks/protected-segments"
+import { protectedTextFormat } from "../hooks/segmented-translation"
 import { mountFreshDisplay } from "./display-fixtures"
 
 // A public, synthetic outline with the same failure shape as the reported
@@ -383,6 +384,28 @@ test("numbered Markdown headings and quoted lists keep all consecutive prefixes 
   const translations = ["设置", "请求", "校验", "轮换", "限制", "说明", "使用 1.2 版。"]
   const parsed = parseSegmentResponse(JSON.stringify(rows.map(({ id }) => ({ id, text: translations[id] }))), plan)
   expect(assembleProtectedBatch(plan, parsed.values)).toEqual(["## 1. 设置\n## 2. 请求\n## 3. 校验\n## 4. 轮换\n## 5. 限制\n> > ### 12) 说明\n> - 使用 1.2 版。"])
+})
+
+test("compact CJK numbering stays local without consuming decimals or dotted versions", () => {
+  const source = "> ## 1.检查链接。\r\n2)設定を確認する。\r\n1.2秒后继续。\r\n1.2.3版本可用。"
+  const fields = [{ protectedText: protectText(source), field: "prose" }]
+  const plan = prepareProtectedBatch(fields, { source: "auto", target: "en" })
+  if (!plan) throw new Error("Missing translation plan")
+  expect(protectedTextFormat(protectText("1.检查链接。"))).toBe("segments")
+  expect(protectedTextFormat(protectText("1.2秒后继续。"))).toBe("text")
+  expect(plan.segments.map(row => row.text)).toEqual(["检查链接。", "設定を確認する。", "1.2秒后继续。", "1.2.3版本可用。"])
+  const translations = ["Check the links.", "Check the settings.", "Continue after 1.2 seconds.", "Version 1.2.3 is available."]
+  const rows = translations.map((text, id) => ({ id, text }))
+  const parsed = parseSegmentResponse(JSON.stringify(rows), plan)
+  const translated = "> ## 1. Check the links.\r\n2) Check the settings.\r\nContinue after 1.2 seconds.\r\nVersion 1.2.3 is available."
+  expect(assembleProtectedBatch(plan, parsed.values)).toEqual([translated])
+  const partial = parseSegmentResponse(JSON.stringify(rows.slice(1)), plan)
+  expect(assembleProtectedBatch(plan, partial.values, true)).toEqual([translated.replace("1. Check the links.", "1.检查链接。")])
+
+  for (const text of ["1. Added number.", "1.新增编号"]) {
+    const injected = parseSegmentResponse(JSON.stringify([{ id: 0, text }]), plan, [0])
+    expect(injected.validation.rejected).toEqual({ structure: 1 })
+  }
 })
 
 for (const backend of ["api", "codex-cli"]) {
