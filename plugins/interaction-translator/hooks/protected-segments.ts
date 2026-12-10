@@ -26,8 +26,9 @@ const inlineCode = /^`[^`\r\n]+`$/
 const strandedArticle = /^([ \t]*(?:[.!?][ \t]+)?)the[ \t]+$/i
 // A prefix can contain consecutive markers, such as a quote followed by a
 // list marker or a heading followed by a section number.
-// Han or kana can start a list item without a space, as in "1.检查".
-const spanPrefix = /^[ \t]*(?:(?:#{1,6}|[-+*])[ \t]+|>[ \t]*|\d+[.)](?:[ \t]+|(?=[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}])))+/u
+// Keep pasted horizontal space separators local. Han or kana may also start
+// a list item without a space, as in "1.检查".
+const spanPrefix = /^[\p{Zs}\t]*(?:(?:#{1,6}|[-+*])[\p{Zs}\t]+|>[\p{Zs}\t]*|\d+[.)](?:[\p{Zs}\t]+|(?=[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}])))+/u
 
 export function hasEllipsis(text: string): boolean { return text.match(ellipsisPattern) !== null }
 

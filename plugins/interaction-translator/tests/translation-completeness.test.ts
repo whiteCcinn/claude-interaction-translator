@@ -408,6 +408,23 @@ test("compact CJK numbering stays local without consuming decimals or dotted ver
   }
 })
 
+test("Unicode space separators stay with stacked prefixes and cannot hide injected numbering", () => {
+  for (const space of ["\u00a0", "\u202f", "\u3000"]) {
+    const heading = `${space}>${space}##${space}1.`
+    const listItem = `${space}2)${space}`
+    const source = `${heading}检查链接。\r\n${listItem}检查设置。\r\n${space}1.2秒后继续。`
+    const plan = prepareProtectedBatch([{ protectedText: protectText(source), field: "prose" }], { source: "cn", target: "en" })
+    if (!plan) throw new Error("Missing translation plan")
+    expect(protectedTextFormat(protectText(`${space}1.检查链接。`))).toBe("segments")
+    expect(plan.segments.map(row => row.text)).toEqual(["检查链接。", "检查设置。", "1.2秒后继续。"])
+    const rows = ["Check the links.", "Check the settings.", "Continue after 1.2 seconds."].map((text, id) => ({ id, text }))
+    const parsed = parseSegmentResponse(JSON.stringify(rows), plan)
+    expect(assembleProtectedBatch(plan, parsed.values)).toEqual([`${heading} Check the links.\r\n${listItem}Check the settings.\r\n${space}Continue after 1.2 seconds.`])
+    const injected = parseSegmentResponse(JSON.stringify([{ id: 0, text: `1.${space}Added number.` }]), plan, [0])
+    expect(injected.validation.rejected).toEqual({ structure: 1 })
+  }
+})
+
 for (const backend of ["api", "codex-cli"]) {
   test(`${backend} retains the complete original when a backend returns mostly empty gaps`, { options: { backend, output_trigger: "auto" } }, async ($, on) => {
     const clock = mock.clock(on)
