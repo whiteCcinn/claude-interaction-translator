@@ -408,6 +408,32 @@ test("compact CJK numbering stays local without consuming decimals or dotted ver
   }
 })
 
+test("enumeration comma markers support compact Latin identifiers, CJK prose and original fallback", () => {
+  const source = "\u00a0> ## 10、检查链接。\r\n11、API 参数是什么？\r\n12、\u3000检查设置。"
+  const fields = [{ protectedText: protectText(source), field: "prose" }]
+  expect(protectedTextFormat(protectText("1、API 参数是什么？"))).toBe("segments")
+  for (const target of ["en", "fr", "jp"] as const) {
+    const plan = prepareProtectedBatch(fields, { source: "cn", target })
+    if (!plan) throw new Error("Missing translation plan")
+    expect(plan.segments.map(row => row.text)).toEqual(["检查链接。", "API 参数是什么？", "检查设置。"])
+    const space = target === "jp" ? "" : " "
+    const values = new Map([[0, "Links"], [1, "Parameters"], [2, "Settings"]])
+    expect(assembleProtectedBatch(plan, values)).toEqual([`\u00a0> ## 10、${space}Links\r\n11、${space}Parameters\r\n12、\u3000Settings`])
+    values.delete(1)
+    expect(assembleProtectedBatch(plan, values, true)).toEqual([`\u00a0> ## 10、${space}Links\r\n11、API 参数是什么？\r\n12、\u3000Settings`])
+  }
+})
+
+test("enumeration comma validation rejects invented numbering and permits ordinary numeric series", () => {
+  const plan = planFor("请检查链接。")
+  for (const text of ["1、Check links.", "1、检查链接。", "  1、 Check links.", "1. Check links."]) {
+    const parsed = parseSegmentResponse(JSON.stringify([{ id: 0, text }]), plan)
+    expect(parsed.validation.rejected).toEqual({ structure: 1 })
+  }
+  const series = ["1、2、3 分别是什么？", "请选择 1、2 或 3。", "1.2.3版本可用。"]
+  expect(planFor(series.join("\n")).segments.map(row => row.text)).toEqual(series)
+})
+
 test("Unicode space separators stay with stacked prefixes and cannot hide injected numbering", () => {
   for (const space of ["\u00a0", "\u202f", "\u3000"]) {
     const heading = `${space}>${space}##${space}1.`

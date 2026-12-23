@@ -24,11 +24,12 @@ const letters = /\p{L}/u
 const ellipsisPattern = /(?:[…⋯]|[.．。](?:[ \u00a0\u202f]*[.．。]){2})(?:[ \u00a0\u202f]*[.…⋯．。])*/g
 const inlineCode = /^`[^`\r\n]+`$/
 const strandedArticle = /^([ \t]*(?:[.!?][ \t]+)?)the[ \t]+$/i
-// A prefix can contain consecutive markers, such as a quote followed by a
-// list marker or a heading followed by a section number.
-// Keep pasted horizontal space separators local. Han or kana may also start
-// a list item without a space, as in "1.检查".
-const spanPrefix = /^[\p{Zs}\t]*(?:(?:#{1,6}|[-+*])[\p{Zs}\t]+|>[\p{Zs}\t]*|\d+[.)](?:[\p{Zs}\t]+|(?=[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}])))+/u
+// Compact "1.检查" needs a CJK lookahead to distinguish dotted versions.
+// An enumeration comma can also precede a Latin identifier ("2、API"),
+// but leave numeric series such as "1、2、3" in the prose.
+const orderedMarker = /\d+(?:、(?!\p{Nd})[\p{Zs}\t]*|[.)](?:[\p{Zs}\t]+|(?=[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}])))/u
+// Keep stacked markers and pasted horizontal space separators local.
+const spanPrefix = new RegExp(String.raw`^[\p{Zs}\t]*(?:(?:#{1,6}|[-+*])[\p{Zs}\t]+|>[\p{Zs}\t]*|${orderedMarker.source})+`, "u")
 
 export function hasEllipsis(text: string): boolean { return text.match(ellipsisPattern) !== null }
 
@@ -131,7 +132,7 @@ export function prepareProtectedBatch(fields: readonly ProtectedField[], directi
           plan.segments.push({
             id, field: source.field, text, inlineBefore: before, inlineAfter: after, allowEnumerationComma,
           })
-          const translatedLeading = latinTarget && prefix && /\d[.)]$/.test(prefix) ? " " : undefined
+          const translatedLeading = latinTarget && prefix && /\d[.)、]$/.test(prefix) ? " " : undefined
           pieces.push({ id, leading, trailing, translatedLeading })
           return true
         }

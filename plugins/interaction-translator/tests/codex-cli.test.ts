@@ -88,6 +88,39 @@ for (const { indent, description } of [{ indent: "", description: "at the start 
   })
 }
 
+test("pasted questions with enumeration commas keep numbering local across a data example", { options: { ...cli, language: "en" } }, async ($, on) => {
+  on("config.list", () => ({ value: [] }))
+  mock.clock(on)
+  on("ui.invalidate", () => ({ value: undefined }))
+  const example = '"items":[{"id":3,\n"types":["file/one","file/two","file/three"]}]'
+  const paste = (lines: string[]) => '\n\n<pasted_content id="0abc">\n' + lines.join("\n") + '\n</pasted_content id="0abc">\n'
+  const source = paste(["1、文件多大？", "2、mode=1 是什么意思？", "3、支持哪些格式？例如", example, "4、能下载吗？"])
+  const expected = paste(["1、 How large is the file?", "2、 What does mode=1 mean?", "3、 Which formats are supported? For example", example, "4、 Can I download it?"])
+  const translations = new Map([
+    ["文件多大？", "How large is the file?"],
+    ["mode=1 是什么意思？", "What does mode=1 mean?"],
+    ["支持哪些格式？例如", "Which formats are supported? For example"],
+    ["能下载吗？", "Can I download it?"],
+  ])
+  const requests: string[][] = []
+  on("process.run", (_, e) => {
+    const rows = JSON.parse(e.init?.stdin ?? "") as { id: number; text: string }[]
+    requests.push(rows.filter(row => row.text.includes("？")).map(row => row.text).sort())
+    // A translator may turn a visible enumeration comma into a Markdown list.
+    const stdout = JSON.stringify(rows.map(({ id, text }) => ({
+      id, text: translations.get(text) ?? text.replace(/^(\d+)、/u, "$1. "),
+    })))
+    return { value: { exitCode: 0, stdout, stderr: "", isStdoutTruncated: false, isStderrTruncated: false } }
+  })
+  on("prompt.submit", (_, e) => ({ text: e.text, context: e.context, origin: e.origin }))
+  const result = await $.prompt.submit({ text: source, origin: { kind: "composer" }, wait: false })
+  expect(requests).toEqual([[...translations.keys()].sort()])
+  expect(result.drop).toBe(undefined)
+  expect(result.text).toBe(source)
+  const stored = await $.session.append({ door: "prompt", origin: { kind: "composer" }, uuid: "pasted-questions", message: { type: "user", content: [{ type: "text", text: source }] } })
+  expect(stored.message?.content).toEqual([{ type: "text", text: expected }])
+})
+
 test("stops on a nonzero Codex exit without using stderr or falling back to API", { options: cli }, async ($, on) => {
   on("config.list", () => ({ value: [] }))
   on("process.run", () => ({ value: { exitCode: 1, stdout: "partial translation", stderr: "private diagnostics", isStdoutTruncated: false, isStderrTruncated: false } }))
