@@ -1,7 +1,7 @@
 import type { EngineInterface, PluginOptions, RenderSurface, Timer } from "claude-code"
 import type { Language } from "./languages"
 import { translationPrompt } from "./languages"
-import { protectText } from "./protected-text"
+import { protectResponseText, protectText } from "./protected-text"
 import { protectedTextFormat, translateProtectedFields, translateProtectedText } from "./segmented-translation"
 import { translationFailureCode, translationFailureHint } from "./translation-errors"
 import type { TranslationFailure } from "./translation-errors"
@@ -103,7 +103,7 @@ export function copyDisplayDiagnostic($: EngineInterface, state: DisplayState, e
 }
 
 export function displayCodeOnly(text: string): boolean {
-  const protectedText = protectText(text)
+  const protectedText = protectResponseText(text)
   return !protectedText.text.replace(new RegExp(protectedText.prefix + "\\d+__", "g"), "").trim()
 }
 
@@ -273,7 +273,7 @@ export async function translateDisplay($: EngineInterface, options: PluginOption
     }
     const question = entry.kind === "question" ? prepareQuestionTranslation(entry.source) : undefined
     if (entry.kind === "question" && !question) { entry.translationFailure = { kind: "markers" }; entry.phase = "error"; return }
-    const protectedText = question ? undefined : protectText(entry.source)
+    const protectedText = question ? undefined : protectResponseText(entry.source)
     const result = question
       ? await translateProtectedFields($, options, configuration, questionFieldsPrompt(target, source), question.fields.map(field => ({ protectedText: field.protectedText, field: field.field })), 8192, controller.signal, { source, target })
       : protectedText ? await translateProtectedText($, options, configuration, translationPrompt(target, source, "response", protectedTextFormat(protectedText)), protectedText, 8192, controller.signal, { source, target }, { includePartial: true }) : undefined

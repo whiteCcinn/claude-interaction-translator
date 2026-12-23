@@ -179,6 +179,8 @@ Reply language is requested through instructions; preserving the original respon
 
 Input translation failure stops submission. Display translation failure keeps the original response visible with an error and a retry button; the original also remains visible during retry. Code, paths, and URLs are protected and restored; code-only or incomplete-code visible blocks remain original. Commands, blank input, and input beginning with `! / #` bypass translation.
 
+Assistants sometimes use Markdown fences to align instructions. In both `display-only` and `conversation`, the plugin looks for a sequence of prose steps numbered from 1 inside a closed fence with no language tag or with `text`, `txt` or `plaintext`. It translates the steps and indented explanations while retaining numbers, indentation and arrows. Diagrams, record formats, source code and ambiguous blocks stay intact. This rule applies only to assistant replies.
+
 If the host changes the input structure so the prepared translation cannot be matched to its prompt, the plugin shows an error and sends Claude an English retry notice instead of the original text. If cancelling many queued prompts fills the pending limit, process the remaining queue or restart the session.
 
 If the host refuses a followup rewrite, the plugin reports unconfirmed delivery and retains the pending handoff. In that case it cannot guarantee the host withheld the original; resend after the turn finishes, or restart the session if the problem persists.

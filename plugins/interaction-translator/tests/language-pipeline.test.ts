@@ -84,6 +84,26 @@ test("Codex output translation restores code split across response chunks", { op
   expect(result.chunks.filter(chunk => chunk.kind === "text").length).toBe(2)
 })
 
+test("conversation translates a standalone plain-text flow across chunks and preserves its layout", { options: { output_mode: "conversation", backend: "codex-cli" } }, async ($, on) => {
+  const source = "  ~~~text\r\n  1) Load the file from /tmp/example\r\n\r\n  2) Show the contents\r\n  ~~~~"
+  on("config.list", () => ({ value: [] }))
+  on("process.run", (_, e) => {
+    const rows = JSON.parse(e.init?.stdin ?? "") as { text: string }[]
+    expect(rows.map(row => row.text)).toEqual(["Load the file from", "Show the contents"])
+    const stdout = '[{"id":0,"text":"从以下路径加载文件"},{"id":1,"text":"显示文件内容"}]'
+    return { value: { exitCode: 0, stdout, stderr: "", isStdoutTruncated: false, isStderrTruncated: false } }
+  })
+  on("turn.step", async function* (_, e) {
+    yield { kind: "text", index: 0, text: source.slice(0, 20) }
+    yield { kind: "text", index: 0, text: source.slice(20) }
+    yield stop
+    return { ...e, answer: source, toolUses: [], stopReason: "end_turn", usage: null }
+  })
+  const result = await collect($.turn.step(step))
+  expect(result.text).toBe("  ~~~text\r\n  1) 从以下路径加载文件 /tmp/example\r\n\r\n  2) 显示文件内容\r\n  ~~~~")
+  expect(result.result.answer).toBe(result.text)
+})
+
 test("output translation preserves tools, thinking, engine references and usage", { options: { output_mode: "conversation" } }, async ($, on) => {
   on("config.list", () => ({ value: [] }))
   const protocol: TurnStepChunk[] = [

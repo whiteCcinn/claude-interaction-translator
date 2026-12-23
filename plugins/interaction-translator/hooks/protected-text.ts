@@ -29,7 +29,49 @@ export function withoutPasteDelimiters(text: string): string {
   return lines.filter((_, index) => !hidden.has(index)).join("\n")
 }
 
-export function protectText(text: string, extraMarkers: readonly string[] = []): { text: string; prefix: string; values: string[] } {
+// A plain fence can be used for alignment. Require a whole sequence of
+// sentence-like steps, never just a numbered line somewhere inside code.
+function numberedWalkthrough(body: string): boolean {
+  let steps = 0
+  let indent = ""
+  for (const line of body.split(/\r?\n/)) {
+    if (!line.trim()) continue
+    const item = /^([ \t]*)(\d{1,4})[.)][ \t]+(\S.*)$/.exec(line)
+    if (item) {
+      if (!steps) indent = item[1]!
+      if (item[1] !== indent || Number(item[2]) !== steps + 1) return false
+      steps++
+    } else if (!steps || !line.startsWith(indent) || !/[ \t]/.test(line.charAt(indent.length))) {
+      return false
+    }
+
+    const prose = item?.[3] ?? line.trimStart()
+    // Reject mixed code, shell syntax, table layouts and box drawings.
+    if (/[{}`|$<>\\[\]#\u2500-\u257f]|&&|--\w|\w\(|==|;\s*$/.test(prose)) return false
+    if (/\S(?:\t| {2,})[\p{L}\p{N}]/u.test(prose)) return false
+    if (/^[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u.test(prose)) continue
+    // Require sentence case for steps. Indented branches and calculations
+    // may instead begin with a condition, acronym or lowercase phrase.
+    if (!/\p{Ll}{2}/u.test(prose)) return false
+    if (!item && (/[→←×÷]/.test(prose) || /^(?:if|else|then|otherwise|when)\b/i.test(prose))) continue
+    if (!/^\p{Lu}\p{Ll}/u.test(prose) || !/\p{L}[ \t]+\p{L}/u.test(prose)) return false
+  }
+  return steps >= 2
+}
+
+// Keep mathematical expressions, symbolic tiers and arrows out of prose
+// requests. Ordinary parenthetical explanations still belong to the prose.
+const flowSymbols = /(?:\b\w+[ \t]*=[ \t]*)?\(\w+(?:[ \t]*[+−×÷*/-][ \t]*\w+)+\)|\b(?:[A-Z]\d+|[A-Za-z]\w*_\w+)\b|[→←×÷]/
+
+export function protectResponseText(text: string, extraMarkers: readonly string[] = []) {
+  return maskText(text, extraMarkers, true)
+}
+
+export function protectText(text: string, extraMarkers: readonly string[] = []) {
+  return maskText(text, extraMarkers, false)
+}
+
+function maskText(text: string, extraMarkers: readonly string[], response: boolean): { text: string; prefix: string; values: string[] } {
   let prefix = "__GLM_KEEP_"
   while (text.includes(prefix)) prefix = "_" + prefix
   const values: string[] = []
@@ -38,7 +80,7 @@ export function protectText(text: string, extraMarkers: readonly string[] = []):
   // is intact. Match the entire tag before a closing tag's slash is read as a path.
   const lexemes = /`[^`\n]+`|https?:\/\/[^\s<>"'`，。！？；（）]+|[A-Za-z]:\\[^\s`，。！？；（）]+|(?:~\/|\.{1,2}\/|\/)[A-Za-z0-9._~%:+/-]+/
   const pattern = new RegExp(`${pastedContentTag.source}|${lexemes.source}`, "g")
-  const fences = /^ {0,3}(`{3,}|~{3,})[^\r\n]*(?:\r?\n|$)/gm
+  const fences = /^ {0,3}(`{3,}|~{3,})([^\r\n]*)(?:\r?\n|$)/gm
   const parts: string[] = []
   let cursor = 0
   let opening: RegExpExecArray | null
@@ -53,7 +95,14 @@ export function protectText(text: string, extraMarkers: readonly string[] = []):
     const match = closing.exec(text)
     const end = match ? match.index + match[0].length : text.length
     parts.push(text.slice(cursor, opening.index).replace(pattern, keep))
-    parts.push(keep(text.slice(opening.index, end)))
+    const plain = /^(?:text|txt|plaintext)?$/i.test(opening[2]!.trim())
+    const body = response && match && plain ? text.slice(fences.lastIndex, match.index) : ""
+    if (match && body && numberedWalkthrough(body.replace(pattern, "reference"))) {
+      const flowPattern = new RegExp(`${pattern.source}|${flowSymbols.source}`, "g")
+      parts.push(keep(opening[0]), body.replace(flowPattern, keep), keep(match[0]))
+    } else {
+      parts.push(keep(text.slice(opening.index, end)))
+    }
     cursor = end
     fences.lastIndex = end
   }

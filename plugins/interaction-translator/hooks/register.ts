@@ -1,6 +1,6 @@
 import type { EngineInterface, On, PluginOptions, TurnStepChunk, TurnStepResult } from "claude-code"
 import { LANGUAGES, languageSettings, outputFailure, translationPrompt } from "./languages"
-import { protectText } from "./protected-text"
+import { protectResponseText, protectText } from "./protected-text"
 import { chunkBytes, failedOutputChunk, MAX_OUTPUT_BYTES, MAX_OUTPUT_CHUNKS, prepareOutput, rewriteOutput } from "./output-stream"
 import { clearFeedback, startFeedback, finishFeedback } from "./translation-feedback"
 import type { Feedback, FeedbackState } from "./translation-feedback"
@@ -561,7 +561,7 @@ export function register(on: On, options: PluginOptions) {
     }
     let rewritten: TurnStepChunk[] | undefined
     if (plan.kind === "text") {
-      const protectedText = protectText(plan.text, plan.markers)
+      const protectedText = protectResponseText(plan.text, plan.markers)
       if (next.signal.aborted) return { ...result, answer: "" }
       const current = await startFeedback($, feedback, "output", languages.reply, languages.output, next.signal)
       let failureDetail = error
