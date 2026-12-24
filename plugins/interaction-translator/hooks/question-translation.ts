@@ -7,6 +7,8 @@ type ChoiceQuestion = Record<string, unknown> & { question: string; header: stri
 type ProtectedField = { id: number; field: "question" | "header" | "label" | "description"; protectedText: ReturnType<typeof protectText> }
 export type PreparedQuestionTranslation = { text: string; original: ChoiceQuestion[]; fields: ProtectedField[]; prefix: string }
 
+const MAX_TRANSLATED_HEADER_LENGTH = 12
+
 export function questionTranslationLoading(target: Language): string {
   return {
     cn: "正在翻译问题和选项，请稍候…",
@@ -56,7 +58,10 @@ export function prepareQuestionTranslation(source: string): PreparedQuestionTran
   while (source.includes(prefix)) prefix = "_" + prefix
   const fields: ProtectedField[] = []
   const add = (field: ProtectedField["field"], text: string) => {
-    const protectedText = protectText(text)
+    // Don't ask the translator to shorten a service identifier to fit a tab.
+    const keepIdentifier = field === "header" && text.length > MAX_TRANSLATED_HEADER_LENGTH
+      && /^[A-Za-z][A-Za-z0-9]*(?:_[A-Za-z0-9]+)+$/.test(text)
+    const protectedText = protectText(text, keepIdentifier ? [text] : [])
     const fieldPrefix = `${prefix}${fields.length}_`
     fields.push({ id: fields.length, field, protectedText: {
       ...protectedText, prefix: fieldPrefix, text: protectedText.text.replaceAll(protectedText.prefix, fieldPrefix),
@@ -94,7 +99,6 @@ export function assembleQuestionFields(texts: readonly string[], prepared: Prepa
     const text = texts[index]
     if (text === undefined || text.includes(prepared.prefix) || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(text)) return undefined
     if (expected.field !== "description" && !text.trim()) return undefined
-    if (expected.field === "header" && (text.length > 12 || /[\r\n\t]/.test(text))) return undefined
     if (!expected.protectedText.text && text) return undefined
   }
   let cursor = 0
@@ -114,6 +118,9 @@ export function assembleQuestionFields(texts: readonly string[], prepared: Prepa
   })
   const keys = new Set<string>()
   for (const [index, q] of questions.entries()) {
+    // Only the exact title already displayed on this tab can exceed the limit.
+    if (/[\r\n\t\u0080-\u009f\u2028\u2029]/.test(q.header)) return undefined
+    if (q.header.length > MAX_TRANSLATED_HEADER_LENGTH && q.header !== prepared.original[index]?.header) return undefined
     if (keys.has(q.question) || prepared.original.some((original, other) => other !== index && original.question === q.question)) return undefined
     keys.add(q.question)
   }
@@ -123,12 +130,12 @@ export function assembleQuestionFields(texts: readonly string[], prepared: Prepa
 export function questionTranslationPrompt(target: Language, source: Language): string {
   return [translationPrompt(target, source, "response"),
     "The input is a JSON array of UI fields. Translate only each text value. Return only a JSON array with exactly the same id, field, order and count; no extra keys or prose.",
-    "Keep header text concise, at most 12 characters. Keep empty strings empty. Preserve every placeholder containing GLM_Q_KEEP exactly in its own field; never move text or markers between fields.",
+    `Keep header text concise, at most ${MAX_TRANSLATED_HEADER_LENGTH} characters. Keep empty strings empty. Preserve every placeholder containing GLM_Q_KEEP exactly in its own field; never move text or markers between fields.`,
   ].join("\n")
 }
 
 export function questionFieldsPrompt(target: Language, source: Language): string {
   return [translationPrompt(target, source, "response", "segments"),
-    "Translate UI question, header, label and description fields. Each group is a separate field. Keep header wording concise, at most 12 characters. Preserve empty fields.",
+    `Translate UI question, header, label and description fields. Each group is a separate field. Keep header wording concise, at most ${MAX_TRANSLATED_HEADER_LENGTH} characters. Preserve empty fields.`,
   ].join("\n")
 }

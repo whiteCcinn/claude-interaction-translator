@@ -1,7 +1,7 @@
 import { expect, test } from "claude-code/testing"
 import type { EngineInterface } from "claude-code"
 import { automaticQuestionDisplay, clearDisplay, closeQuestionDisplay, createDisplayState, displayEntry, manualDisplay, MAX_DISPLAY_ENTRIES, MAX_DISPLAY_PENDING, scheduleDisplay } from "../hooks/display-translation"
-import { parseQuestions, prepareQuestionTranslation, questionDiagnosticSource, questionSource, questionTranslationPrompt, restoreQuestionTranslation } from "../hooks/question-translation"
+import { assembleQuestionFields, parseQuestions, prepareQuestionTranslation, questionDiagnosticSource, questionSource, questionTranslationPrompt, restoreQuestionTranslation } from "../hooks/question-translation"
 
 const question = () => ({ question: "Where should jobs run?", header: "Runtime", multiSelect: false, options: [
   { label: "Admin binary", description: "Keep existing imports.", extra: "unchanged" },
@@ -36,7 +36,9 @@ function translated(input: string): Field[] {
 function schedulerHarness() {
   const timers: (() => void)[] = []
   const order: string[] = []
+  const requests: string[] = []
   const response = (input: string) => {
+    requests.push(input)
     order.push(input.startsWith("[") ? "question" : "assistant")
     return input.startsWith("[") ? JSON.stringify(translated(input)) : "正文译文。"
   }
@@ -49,10 +51,31 @@ function schedulerHarness() {
     http: { fetch: async (_url: string, init: { body: string }) => ({ ok: true, status: 200, headers: {}, text: JSON.stringify({ choices: [{ message: { content: response(JSON.parse(init.body).messages[1].content) } }] }) }) },
     ui: { invalidate() {} },
   } as unknown as EngineInterface
-  return { engine, timers, order }
+  return { engine, timers, order, requests }
 }
 
 for (const backend of ["api", "codex-cli"]) {
+  test(`${backend} keeps long identifier tabs local without losing the other questions`, async () => {
+    const { engine, timers, requests } = schedulerHarness()
+    const questions = [
+      question(),
+      { ...question(), question: "Which features?", header: "Features", multiSelect: true,
+        options: [...question().options, { label: "Other", description: "Keep existing imports." }] },
+      { ...question(), question: "Where should jobs run? `export_worker`", header: "export_worker" },
+    ]
+    const entry = automaticQuestionDisplay(engine, { backend }, {}, createDisplayState(), "terminal", "long-tab", JSON.stringify(questions), "en", "cn")
+    await timers.shift()?.()
+    expect(entry?.phase).toBe("ready")
+    expect(requests.length).toBe(1)
+    expect(requests[0]?.includes("export_worker")).toBe(false)
+    const result = parseQuestions(entry?.translated ?? "")
+    expect(result?.map(q => q.header)).toEqual(["运行方式", "功能", "export_worker"])
+    expect(result?.map(q => q.question)).toEqual(["任务应该在哪里运行？", "启用哪些功能？", "任务应该在哪里运行？ `export_worker`"])
+    expect(result?.map(q => q.options.map(o => o.label))).toEqual(questions.map(q => q.options.map(o => o.label)))
+    expect(result?.[1]?.multiSelect).toBe(true)
+    expect(result?.[2]?.options[0]?.description).toBe("Admin 可执行程序 · 保留现有导入。")
+  })
+
   for (const output_trigger of ["manual", "final", "auto"]) {
     for (const output_mode of ["display-only", "conversation"]) {
       test(`${backend} ${output_mode}/${output_trigger} automatically translates question panels without changing assistant policy`, async () => {
@@ -186,6 +209,30 @@ test("dialog bundle translates wording while preserving original choice semantic
   ] }])
   expect(questions[0]?.header).toBe("Runtime")
   expect(questionTranslationPrompt("jp", "fr")).toContain("Japanese")
+})
+
+test("a long header must match its own original tab exactly, while translated wording stays short", () => {
+  const original = ["Schedule settings", "Delivery preferences"]
+  const questions = original.map((header, index) => ({ ...question(), header, question: index ? "Which features?" : question().question }))
+  const prepared = prepareQuestionTranslation(JSON.stringify(questions))
+  if (!prepared) throw new Error("Missing question fields")
+  const texts = translated(prepared.text).map(row => row.text)
+  const render = (header: string) => assembleQuestionFields(texts.map((text, id) => id === 7 ? header : text), prepared)
+  expect(parseQuestions(render("Delivery preferences") ?? "")?.map(q => q.header)).toEqual(original)
+  expect(parseQuestions(render("发送偏好") ?? "")?.[1]?.header).toBe("发送偏好")
+  expect(render("Schedule settings")).toBe(undefined)
+  expect(render("Delivery preferenceS")).toBe(undefined)
+  expect(render("1234567890123")).toBe(undefined)
+  expect(parseQuestions(render("123456789012") ?? "")?.[1]?.header).toBe("123456789012")
+})
+
+test("identical overlong headers cannot bypass control and line break checks", () => {
+  for (const separator of ["\t", "\r", "\n", "\u001b", "\u0085", "\u009b", "\u2028", "\u2029"]) {
+    const header = `Schedule${separator}settings`
+    const prepared = prepareQuestionTranslation(JSON.stringify([{ ...question(), header }]))
+    if (!prepared) throw new Error("Missing question fields")
+    expect(assembleQuestionFields(translated(prepared.text).map(row => row.text), prepared)).toBe(undefined)
+  }
 })
 
 test("mixed preview layouts add a readable choice guide without changing previews or option values", () => {
