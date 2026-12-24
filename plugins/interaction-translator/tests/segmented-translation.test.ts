@@ -120,6 +120,55 @@ test("only a missing gap is repaired and already accepted prose is retained", as
   expect(calls).toBe(2)
 })
 
+test("a fullwidth comma between two Codex repair records preserves the other 23 accepted spans", async () => {
+  const lines = Array.from({ length: 25 }, (_, id) => `- Check \`entry_${id}\`.`)
+  lines[7] = "Original size, same as `initial_size`"
+  lines[11] = "Current size, same as `current_size`"
+  const calls: number[][] = []
+  const $ = engine(async (_, init) => {
+    const rows = JSON.parse(init?.stdin ?? "") as { id: number }[]
+    calls.push(rows.map(row => row.id))
+    const stdout = calls.length === 1
+      ? JSON.stringify(rows.filter(row => row.id !== 7 && row.id !== 11).map(({ id }) => ({ id, text: "检查" })))
+      : '[{"id":11,"text":"当前大小，与"}，{"id":7,"text":"原始大小，与"}]'
+    return { exitCode: 0, stdout, stderr: "", isStdoutTruncated: false, isStderrTruncated: false }
+  })
+  const source = lines.join("\n")
+  const result = await translateProtectedText($, cli, {}, "Translate", protectText(source), 8192, new AbortController().signal)
+  expect(calls[0]).toHaveLength(25)
+  expect(calls.slice(1)).toEqual([[7, 11]])
+  expect(result).toEqual({ text: source.replaceAll("Check", "检查").replace("Original size, same as", "原始大小，与").replace("Current size, same as", "当前大小，与") })
+})
+
+test("fullwidth JSON separator recovery leaves quoted punctuation and escapes intact", () => {
+  const plan = prepareProtectedBatch([{ protectedText: protectText("First\nSecond"), field: "response" }])
+  if (!plan) throw new Error("Missing plan")
+  const texts = ['保留 "引号"，以及 }，{ 和末尾的\\', '路径 \\"，字段，内容']
+  const rows = texts.map((text, id) => JSON.stringify({ id, text }))
+  const array = "[" + rows.join(" ，\n") + "]"
+  const wrapped = '{"segments":' + array.replaceAll(',"text"', '，"text"') + '}'
+  for (const raw of [array, "```json\n" + wrapped + "\n```", "[" + rows.join(",") + "]"]) {
+    const parsed = parseSegmentResponse(raw, plan)
+    expect(parsed.validation.unexpected).toBe(0)
+    expect(assembleProtectedBatch(plan, parsed.values)).toEqual([texts.join("\n")])
+  }
+})
+
+test("fullwidth commas do not bypass JSON, envelope, ID, conflict or text checks", () => {
+  const plan = prepareProtectedBatch([{ protectedText: protectText("First\nSecond"), field: "response" }])
+  if (!plan) throw new Error("Missing plan")
+  const array = '[{"id":0,"text":"第一"}，{"id":1,"text":"第二"}]'
+  for (const raw of [array.slice(0, -1), "Result: " + array, array.replace("}]", "}，]"), '{"segments":' + array + ',"extra":true}']) {
+    const parsed = parseSegmentResponse(raw, plan)
+    expect(parsed.validation.rejected).toEqual({ responseShape: 1 })
+    expect(parsed.values.size).toBe(0)
+  }
+  const invalid = parseSegmentResponse('[{"id":0,"text":"甲"}，{"id":0,"text":"乙"}，{"id":1,"text":"**丙**"}，{"id":9,"text":"丁"}]', plan)
+  expect(invalid.validation.duplicate).toBe(1)
+  expect(invalid.validation.rejected).toEqual({ structure: 1, unknownId: 1 })
+  expect(invalid.values.size).toBe(0)
+})
+
 test("a malformed Codex response switches its sole repair to a schema and preserves 43 spans", async () => {
   const source = Array.from({ length: 43 }, (_, index) => `- Check \`/tmp/fixture-${index}\`.`).join("\n")
   let calls = 0

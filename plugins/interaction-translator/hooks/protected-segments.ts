@@ -163,6 +163,29 @@ export function segmentRequest(plan: ProtectedBatch, ids = plan.segments.map(s =
   return JSON.stringify(rows)
 }
 
+function parseSegmentJson(text: string): unknown {
+  try { return JSON.parse(text) }
+  catch { if (!text.includes("，")) return undefined }
+
+  // A model may use fullwidth commas as JSON separators. Leave quoted
+  // content intact, including escaped quotes and literal record boundaries.
+  const parts: string[] = []
+  let start = 0
+  let quoted = false
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i]
+    if (quoted && ch === "\\") { i++; continue }
+    if (ch === '"') quoted = !quoted
+    if (!quoted && ch === "，") {
+      parts.push(text.slice(start, i))
+      start = i + 1
+    }
+  }
+  if (!start) return undefined
+  parts.push(text.slice(start))
+  try { return JSON.parse(parts.join(",")) } catch { return undefined }
+}
+
 export function parseSegmentResponse(text: string, plan: ProtectedBatch, ids = plan.segments.map(s => s.id), repairEllipses?: ReadonlySet<number>) {
   const expected = new Set(ids)
   const values = new Map<number, string>()
@@ -175,9 +198,8 @@ export function parseSegmentResponse(text: string, plan: ProtectedBatch, ids = p
     const counts = validation.rejected ??= {}
     counts[issue] = (counts[issue] ?? 0) + 1
   }
-  let rows: unknown
   const fenced = /^```(?:json)?[ \t]*\r?\n([\s\S]*)\r?\n```$/i.exec(text.trim())
-  try { rows = JSON.parse(fenced?.[1] ?? text) } catch { /* Classified below. */ }
+  let rows = parseSegmentJson(fenced?.[1] ?? text)
   if (typeof rows === "object" && rows !== null && "segments" in rows && Object.keys(rows).length === 1) rows = rows.segments
   if (!Array.isArray(rows)) { reject("responseShape"); return { values, validation, issues } }
   validation.observed = rows.length
