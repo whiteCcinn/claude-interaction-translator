@@ -115,6 +115,46 @@ test("English articles separated from inline names cannot fail an otherwise comp
   expect(unknownSource?.segments.map(row => row.text)).toContain(". The")
 })
 
+test("Chinese questions put the question after an inline subject and its translated condition", () => {
+  const source = "**What happens when `cache` is invalid** (details)\r\n> ## 2. What happens if `flag` is not enabled?"
+  const plan = prepareProtectedBatch([{ protectedText: protectText(source), field: "prose" }], { source: "en", target: "cn" })
+  if (!plan) throw new Error("Missing translation plan")
+  expect(plan.segments.map(s => s.text)).toEqual(["is invalid", "(details)", "is not enabled"])
+  const rows = ["无效", "（详情）", "未启用"].map((text, id) => ({ id, text }))
+  const parsed = parseSegmentResponse(JSON.stringify(rows.reverse()), plan)
+  expect(assembleProtectedBatch(plan, parsed.values)).toEqual(["**当 `cache` 无效时会发生什么** （详情）\r\n> ## 2. 如果 `flag` 未启用会发生什么？"])
+  expect(assembleProtectedBatch(plan, new Map(), true)).toEqual([source])
+  const short = parseSegmentResponse('[{"id":0,"text":"当"}]', plan, [0])
+  expect(short.validation.rejected).toEqual({ short: 1 })
+  parsed.values.delete(0)
+  expect(assembleProtectedBatch(plan, parsed.values)).toBe(undefined)
+  expect(assembleProtectedBatch(plan, parsed.values, true)).toEqual(["**What happens when `cache` is invalid** （详情）\r\n> ## 2. 如果 `flag` 未启用会发生什么？"])
+})
+
+test("inline question framing requires a complete condition in the same field and the right direction", () => {
+  const plan = (source: string, target: "cn" | "jp" | "fr" = "cn", language: "auto" | "en" = "en") =>
+    prepareProtectedBatch([{ protectedText: protectText(source), field: "prose" }], { source: language, target })
+  const question = "What happens when `cache` is invalid?"
+  for (const other of [plan(question, "jp"), plan(question, "fr"), plan(question, "cn", "auto")]) {
+    expect(other?.segments.map(s => s.text)).toEqual(["What happens when", "is invalid?"])
+  }
+  for (const other of [
+    "What happens when `cache` is invalid? Check the next job.",
+    "What happens when `cache` is below `limit`?",
+    "What happens when `cache` is not **available**?",
+    "What happens when `cache` is set **to read-only**?",
+    "What happens when `cache` is not",
+    "What happens when `cache`\nis invalid",
+    "What happens when `cache` | is invalid",
+    "What happens when `cache`",
+    "What happens when /tmp/cache is invalid",
+  ]) expect(plan(other)?.segments[0]?.text).toBe("What happens when")
+  const separate = prepareProtectedBatch(["What happens when `cache`", "is invalid"].map(text => ({
+    protectedText: protectText(text), field: "prose",
+  })), { source: "en", target: "cn" })
+  expect(separate?.segments.map(s => s.text)).toEqual(["What happens when", "is invalid"])
+})
+
 test("the length guard still rejects loss of the subject before a protected name", () => {
   const plan = planFor("Here are all the records in the `archive`.")
   const parsed = parseSegmentResponse('[{"id":0,"text":"以下是"}]', plan)

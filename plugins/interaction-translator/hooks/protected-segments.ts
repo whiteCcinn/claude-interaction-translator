@@ -4,7 +4,7 @@ import type { TranslationDirection } from "./languages"
 
 type ProtectedText = ReturnType<typeof protectText>
 export type ProtectedField = { protectedText: ProtectedText; field: string }
-type Piece = string | { id: number; leading: string; trailing: string; translatedLeading?: string }
+type Piece = string | { id: number; leading: string; trailing: string; translatedLeading?: string; translatedTrailing?: string }
 type Segment = { id: number; field: string; text: string; inlineBefore: boolean; inlineAfter: boolean; allowEnumerationComma: boolean }
 export type ProtectedBatch = { fields: { pieces: Piece[] }[]; segments: Segment[]; prefixes: string[] }
 export const SEGMENT_REJECTION_REASONS = ["responseShape", "unknownId", "textType", "empty", "short", "structure", "control", "placeholder", "ellipsis"] as const
@@ -71,6 +71,34 @@ function removeInlineEllipses(segment: Segment, value: string): string {
   }).trim()
 }
 
+// Chinese places the question after the condition. Before assigning any
+// more IDs, fold the opening and the inline subject into the local frame
+// of one predicate. Source fallback must restore the whole English question.
+function foldInlineQuestion(segments: Segment[], pieces: Piece[], text: string, leading: string, trailing: string): boolean {
+  const opener = segments.at(-1)
+  const left = pieces.at(-2)
+  const code = pieces.at(-1)
+  if (!opener?.inlineAfter || opener.inlineBefore || !left || typeof left === "string" || left.id !== opener.id) return false
+  if (!left.trailing || !leading || typeof code !== "string" || !inlineCode.test(code)) return false
+  const question = /^what happens (when|if)$/i.exec(opener.text)
+  const condition = /^(is (?:not )?(?!not\b)[a-z]+(?:-[a-z]+)*)(\?)?$/i.exec(text)
+  if (!question || !condition) return false
+
+  const when = question[1]!.toLowerCase() === "when"
+  const subject = left.trailing + code + leading
+  pieces.splice(-2, 2, {
+    id: opener.id,
+    leading: left.leading + opener.text + subject,
+    trailing: (condition[2] ?? "") + trailing,
+    translatedLeading: left.leading + (when ? "当" : "如果") + subject,
+    translatedTrailing: (when ? "时" : "") + "会发生什么" + (condition[2] ? "？" : "") + trailing,
+  })
+  opener.text = condition[1]!
+  opener.inlineBefore = true
+  opener.inlineAfter = false
+  return true
+}
+
 export function prepareProtectedBatch(fields: readonly ProtectedField[], direction?: TranslationDirection): ProtectedBatch | undefined {
   const plan: ProtectedBatch = { fields: [], segments: [], prefixes: [] }
   const englishToCjk = direction?.source === "en" && (direction.target === "cn" || direction.target === "jp")
@@ -108,7 +136,8 @@ export function prepareProtectedBatch(fields: readonly ProtectedField[], directi
       else {
         const inlineBefore = inlineCode.test(keeps[gap - 1] ?? "")
         let offset = 0
-        const addText = (span: string, atEnd: boolean): boolean => {
+        const addText = (span: string, delimiter?: string): boolean => {
+          const atEnd = delimiter === undefined
           // A numbered heading can begin inside emphasis, e.g. **1. Title**.
           // Identify prefixes after every local delimiter, not just raw lines.
           const prefix = spanPrefix.exec(span)?.[0]
@@ -123,10 +152,16 @@ export function prepareProtectedBatch(fields: readonly ProtectedField[], directi
           // Numeric cells, standalone counts, punctuation and table rules
           // are already usable as written and never need model records.
           if (!letters.test(text)) { pieces.push(span); return true }
-          if (plan.segments.length >= MAX_TEXT_SEGMENTS) return false
-          const id = plan.segments.length
           const before = inlineBefore && offset === 0 && !prefix
           const after = inlineAfter && atEnd
+          if (before && direction?.source === "en" && direction.target === "cn") {
+            // Another protected value or an emphasized continuation such as
+            // "is set **to ...**" means the predicate is still incomplete.
+            const endsHere = atEnd ? kept === undefined : !trailing || /^[\r\n\u2028\u2029|]/.test(delimiter)
+            if (endsHere && foldInlineQuestion(plan.segments, pieces, text, leading, trailing)) return true
+          }
+          if (plan.segments.length >= MAX_TEXT_SEGMENTS) return false
+          const id = plan.segments.length
           const allowEnumerationComma = englishToCjk && before && after && /^(?:, *)?and$/i.test(text)
             && /^[ \t]*,[ \t]*$/.test(gaps[gap - 1] ?? "") && inlineCode.test(keeps[gap - 2] ?? "")
           plan.segments.push({
@@ -137,11 +172,11 @@ export function prepareProtectedBatch(fields: readonly ProtectedField[], directi
           return true
         }
         for (const token of raw.matchAll(structurePattern())) {
-          if (!addText(raw.slice(offset, token.index), false)) return undefined
+          if (!addText(raw.slice(offset, token.index), token[0])) return undefined
           pieces.push(token[0])
           offset = token.index + token[0].length
         }
-        if (!addText(raw.slice(offset), true)) return undefined
+        if (!addText(raw.slice(offset))) return undefined
       }
       if (kept !== undefined) pieces.push(kept)
     }
@@ -255,6 +290,7 @@ export function assembleProtectedBatch(plan: ProtectedBatch, values: ReadonlyMap
     const useSource = missing?.has(piece.id)
     const text = (useSource ? plan.segments[piece.id]?.text : values.get(piece.id)) ?? ""
     const leading = useSource ? piece.leading : (piece.translatedLeading ?? piece.leading)
-    return leading + text + piece.trailing
+    const trailing = useSource ? piece.trailing : (piece.translatedTrailing ?? piece.trailing)
+    return leading + text + trailing
   }).join(""))
 }

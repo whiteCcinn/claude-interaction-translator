@@ -421,6 +421,25 @@ test("Codex skips constrained repair after a plain-text retry of a source with a
   expect(result.failure.validation.rejected).toEqual({ ellipsis: 1 })
 })
 
+test("a question around private inline code needs only its predicate in the first Codex request", async () => {
+  const lines = Array.from({ length: 29 }, (_, index) => `- Inspect \`entry_${index}\`.`)
+  lines.splice(6, 0, "**What happens when `private_flag` is invalid**")
+  const source = lines.join("\n")
+  const calls: string[][] = []
+  const $ = engine(async (_, init) => {
+    const rows = JSON.parse(init?.stdin ?? "") as { id: number; text: string }[]
+    calls.push(rows.map(r => r.text))
+    const stdout = JSON.stringify(rows.map(({ id, text }) => ({
+      id, text: text === "What happens when" ? "当" : text === "is invalid" ? "无效" : "检查",
+    })))
+    return { exitCode: 0, stdout, stderr: "", isStdoutTruncated: false, isStderrTruncated: false }
+  })
+  const result = await translateProtectedText($, cli, {}, "Translate", protectText(source), 8192, new AbortController().signal, { source: "en", target: "cn" })
+  expect(calls.length).toBe(1)
+  expect(calls[0]?.filter(text => text !== "Inspect")).toEqual(["is invalid"])
+  expect(result).toEqual({ text: source.replaceAll("Inspect", "检查").replace("What happens when", "当").replace("is invalid", "无效时会发生什么") })
+})
+
 test("short predicate repair keeps the meaning between two fixed inline values", async () => {
   const before = Array.from({ length: 18 }, (_, index) => `- Inspect \`fixture_${index}\`.`)
   const after = Array.from({ length: 7 }, (_, index) => `- Inspect \`result_${index}\`.`)
